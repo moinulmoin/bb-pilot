@@ -1,0 +1,80 @@
+{
+  "name": "bb-pilot",
+  "version": "0.2.0",
+  "description": "Long-lived project Pilots for bb — coordinate crew threads from a dedicated Pilots section with an external Drive outside git.",
+  "license": "MIT",
+  "homepage": "https://github.com/moinulmoin/bb-pilot#readme",
+  "bugs": {
+    "url": "https://github.com/moinulmoin/bb-pilot/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/moinulmoin/bb-pilot.git"
+  },
+  "type": "module",
+  "keywords": [
+    "bb-plugin",
+    "pilot",
+    "orchestration",
+    "multi-agent",
+    "threads"
+  ],
+  "files": [
+    "dist",
+    "server.ts",
+    "app.tsx",
+    "assets",
+    "screenshots",
+    "src",
+    "skills",
+    "README.md",
+    "PLUGIN_OVERVIEW.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "bb": ">=0.52",
+    "bbPluginSdk": ">=0.6.255"
+  },
+  "bb": {
+    "name": "Pilot",
+    "description": "Long-lived project Pilots for bb — coordinate crew threads from a dedicated Pilots section with an external Drive outside git.",
+    "branding": {
+      "icon": "./assets/icon.svg"
+    },
+    "server": "./server.ts",
+    "app": "./app.tsx",
+    "skills": [
+      "skills"
+    ]
+  },
+  "bbMarketplace": {
+    "category": "thread-management",
+    "secondaryCategories": [
+      "tasks-and-workflows",
+      "memory-and-context"
+    ],
+    "screenshots": [
+      "./screenshots/pilots-panel.png",
+      "./screenshots/pilot-drive-editor.png",
+      "./screenshots/new-pilot-modal.png"
+    ]
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "build": "bb plugin build",
+    "check:publish": "bb plugin publish --check --offline"
+  },
+  "dependencies": {
+    "zod": "^4.6.5"
+  },
+  "devDependencies": {
+    "@get-bb/plugin-sdk": "0.6.255",
+    "@types/node": "^22.20.5",
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "sonner": "^2.0.8",
+    "typescript": "^5.7.0"
+  }
+}

@@ -1,0 +1,30 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+      - name: Verify manifest & assets
+        run: |
+          node -e '
+            const fs = require("node:fs");
+            const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
+            if (!pkg.bb?.server || !pkg.bb?.app) throw new Error("Missing bb entry points");
+            for (const p of [pkg.bb.server, pkg.bb.app, pkg.bb.branding?.icon, ...(pkg.bbMarketplace?.screenshots ?? [])]) {
+              if (p && p.startsWith("./") && !fs.existsSync(p)) throw new Error("Missing declared asset: " + p);
+            }
+            if (!fs.existsSync("PLUGIN_OVERVIEW.md")) throw new Error("Missing PLUGIN_OVERVIEW.md");
+            console.log("Manifest & assets OK:", pkg.name, pkg.version);
+          '
