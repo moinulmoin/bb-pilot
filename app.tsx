@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   definePluginApp,
+  experimental_NewThreadComposer as NewThreadComposer,
   useBbNavigate,
   useRealtime,
   useRpc,
+  type NewThreadRequest,
   type PluginNavPanelProps,
 } from "@get-bb/plugin-sdk/app";
 import { toast } from "sonner";
@@ -187,7 +189,20 @@ function PilotsPanel({ subPath }: PluginNavPanelProps) {
       </div>
 
       {/* Body */}
-      {pilots.length === 0 ? (
+      {showCreate ? (
+        <NewPilotComposerView
+          defaultSettings={state?.settings ?? null}
+          onCancel={() => {
+            setShowCreate(false);
+            if (subPath === "new") navigate.toPluginPanel("pilots", { replace: true });
+          }}
+          onCreated={(threadId) => {
+            setShowCreate(false);
+            void refresh();
+            navigate.toThread(threadId);
+          }}
+        />
+      ) : pilots.length === 0 ? (
         <div className="flex flex-1 flex-col items-center justify-center p-8 text-center">
           <div className="max-w-md space-y-4 rounded-xl border border-border bg-card p-6">
             <div className="text-2xl">🧭</div>
@@ -304,22 +319,6 @@ function PilotsPanel({ subPath }: PluginNavPanelProps) {
         </div>
       )}
 
-      {showCreate && (
-        <CreatePilotModal
-          projects={projects}
-          providers={providers}
-          defaultSettings={state?.settings ?? null}
-          onClose={() => {
-            setShowCreate(false);
-            if (subPath === "new") navigate.toPluginPanel("pilots", { replace: true });
-          }}
-          onCreated={(threadId) => {
-            setShowCreate(false);
-            void refresh();
-            navigate.toThread(threadId);
-          }}
-        />
-      )}
 
       {showPromote && (
         <PromoteThreadModal
@@ -900,332 +899,195 @@ function PilotDetail({
   );
 }
 
-function CreatePilotModal({
-  projects,
-  providers,
+function NewPilotComposerView({
   defaultSettings,
-  onClose,
+  onCancel,
   onCreated,
 }: {
-  projects: ProjectItem[];
-  providers: ProviderItem[];
   defaultSettings: GetStateResult["settings"] | null;
-  onClose: () => void;
+  onCancel: () => void;
   onCreated: (threadId: string) => void;
 }) {
   const rpc = useRpc<typeof rpcContract>();
 
-  const [projectId, setProjectId] = useState(projects[0]?.id ?? "");
+  const [showOptions, setShowOptions] = useState(false);
   const [name, setName] = useState("Pilot");
   const [icon, setIcon] = useState("");
   const [description, setDescription] = useState("");
   const [drive, setDrive] = useState("");
-  const [providerId, setProviderId] = useState(defaultSettings?.defaultProvider ?? "");
-  const [model, setModel] = useState(defaultSettings?.defaultModel ?? "");
-  const [models, setModels] = useState<
-    Array<{ id: string; displayName: string; isDefault: boolean; reasoningEfforts: string[] }>
-  >([]);
-  const [loadingModels, setLoadingModels] = useState(false);
-  const [permissionMode, setPermissionMode] = useState<"full" | "accept-edits" | "auto">(
-    defaultSettings?.defaultPermissionMode ?? "full",
-  );
-  const [environment, setEnvironment] = useState(
-    defaultSettings?.defaultEnvironment ?? "project-checkout",
-  );
-  const [prompt, setPrompt] = useState("");
-  const [submitting, setSubmitting] = useState(false);
 
-  useEffect(() => {
-    if (!providerId) {
-      setModels([]);
-      setModel("");
-      return;
-    }
-    let cancelled = false;
-    setLoadingModels(true);
-    void rpc
-      .call("listProviderModels", {
-        providerId,
-        ...(projectId ? { projectId } : {}),
-      })
-      .then((res) => {
-        if (cancelled) return;
-        setModels(res.models);
-        setModel((prev) => {
-          if (prev && res.models.some((m) => m.id === prev)) return prev;
-          return res.models.find((m) => m.isDefault)?.id ?? res.models[0]?.id ?? "";
-        });
-      })
-      .catch(() => {
-        if (!cancelled) setModels([]);
-      })
-      .finally(() => {
-        if (!cancelled) setLoadingModels(false);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [providerId, projectId, rpc]);
-
-  const handleSubmit = async (e: React.SyntheticEvent) => {
-    e.preventDefault();
-    if (!projectId) {
-      toast.error("Select a project first");
-      return;
-    }
-    setSubmitting(true);
-    try {
+  const handleSubmit = useCallback(
+    async (request: NewThreadRequest) => {
       const res = await rpc.call("createPilot", {
-        projectId,
+        projectId: request.projectId,
         name: name.trim() || "Pilot",
-        permissionMode,
+        providerId: request.providerId,
+        model: request.model,
+        reasoningLevel: request.reasoningLevel,
+        permissionMode: request.permissionMode,
+        composerInput: request.input as unknown[],
+        composerEnvironment: request.environment as Record<string, unknown>,
+        executionInputSources: request.executionInputSources as Record<string, unknown>,
+        ...(request.serviceTier ? { serviceTier: request.serviceTier } : {}),
+        ...(request.sessionOptions
+          ? { sessionOptions: request.sessionOptions as Record<string, unknown> }
+          : {}),
+        ...(request.sendAt !== undefined ? { sendAt: request.sendAt } : {}),
+        ...(request.pluginSubmission
+          ? {
+              pluginSubmission: {
+                pluginId: request.pluginSubmission.pluginId,
+                data: request.pluginSubmission.data,
+              },
+            }
+          : {}),
         ...(icon.trim() ? { icon: icon.trim() } : {}),
         ...(description.trim() ? { description: description.trim() } : {}),
         ...(drive.trim() ? { drive: drive.trim() } : {}),
-        ...(providerId ? { providerId } : {}),
-        ...(model ? { model } : {}),
-        ...(environment ? { environment } : {}),
-        ...(prompt.trim() ? { prompt: prompt.trim() } : {}),
       });
       toast.success(`Created Pilot "${res.title}"`);
       onCreated(res.threadId);
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Failed to create Pilot");
-    } finally {
-      setSubmitting(false);
-    }
-  };
-
-  const selectedProject = projects.find((p) => p.id === projectId);
+    },
+    [description, drive, icon, name, onCreated, rpc],
+  );
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-background/80 p-4 backdrop-blur-xs">
-      <div className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-xl border border-border bg-card shadow-lg">
-        <div className="flex items-center justify-between border-b border-border px-5 py-3.5">
-          <h2 className="text-sm font-semibold text-foreground">New Pilot</h2>
+    <div className="flex min-h-0 flex-1 flex-col items-center justify-center overflow-y-auto px-6 py-8">
+      <div className="w-full max-w-3xl space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2.5">
+            <button
+              type="button"
+              onClick={onCancel}
+              className="rounded-md border border-border bg-card px-2.5 py-1 text-xs font-medium text-muted-foreground hover:bg-accent hover:text-foreground"
+            >
+              ← Back
+            </button>
+            <div>
+              <h2 className="text-base font-semibold tracking-tight text-foreground">
+                New Pilot
+              </h2>
+              <p className="text-xs text-muted-foreground">
+                Starts like a normal bb thread, automatically placed in{" "}
+                <span className="font-medium text-foreground">
+                  {defaultSettings?.sectionName || "Pilots"}
+                </span>{" "}
+                with its own external Drive.
+              </p>
+            </div>
+          </div>
+
           <button
             type="button"
-            onClick={onClose}
-            className="rounded-md px-2 py-1 text-xs text-muted-foreground hover:bg-muted hover:text-foreground"
+            onClick={() => setShowOptions((v) => !v)}
+            className={`rounded-md border px-2.5 py-1 text-xs font-medium transition-colors ${
+              showOptions || name !== "Pilot" || icon || description || drive
+                ? "border-primary/40 bg-primary/10 text-primary"
+                : "border-border bg-card text-muted-foreground hover:text-foreground"
+            }`}
           >
-            Close
+            {showOptions ? "Hide Pilot options" : "Pilot options (optional)"}
           </button>
         </div>
 
-        <form onSubmit={(e) => void handleSubmit(e)} className="space-y-4 p-5">
-          {/* Project */}
-          <label className="block space-y-1.5">
-            <span className="text-xs font-medium text-foreground">Project</span>
-            {projects.length === 0 ? (
-              <p className="rounded-md border border-border bg-muted/50 p-3 text-xs text-muted-foreground">
-                No projects in bb yet. Add a local folder or GitHub repository in bb first, then
-                create a Pilot for it.
-              </p>
-            ) : (
-              <>
-                <select
-                  value={projectId}
-                  onChange={(e) => setProjectId(e.target.value)}
-                  className="w-full rounded-md border border-border bg-background px-3 py-1.5 text-sm text-foreground focus:outline-none focus:ring-1 focus:ring-ring"
-                >
-                  {projects.map((p) => (
-                    <option key={p.id} value={p.id}>
-                      {p.name}
-                    </option>
-                  ))}
-                </select>
-                {selectedProject?.path && (
-                  <p className="truncate font-mono text-[11px] text-muted-foreground">
-                    {selectedProject.path.replace(/^\/(?:Users|home)\/[^/]+/u, "~")}
-                  </p>
-                )}
-              </>
-            )}
-          </label>
-
-          {/* Name & Emoji */}
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-[1fr_120px]">
-            <label className="block space-y-1.5">
-              <span className="text-xs font-medium text-foreground">Name</span>
-              <input
-                type="text"
-                value={name}
-                onChange={(e) => setName(e.target.value)}
-                placeholder="Pilot"
-                maxLength={80}
-                className="w-full rounded-md border border-border bg-background px-3 py-1.5 text-sm text-foreground focus:outline-none focus:ring-1 focus:ring-ring"
-              />
-            </label>
-            <label className="block space-y-1.5">
-              <span className="text-xs font-medium text-foreground">Emoji / Icon</span>
-              <input
-                type="text"
-                value={icon}
-                onChange={(e) => setIcon(e.target.value)}
-                placeholder="Optional"
-                maxLength={16}
-                className="w-full rounded-md border border-border bg-background px-3 py-1.5 text-sm text-foreground focus:outline-none focus:ring-1 focus:ring-ring"
-              />
-            </label>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-1.5">
-            {EMOJI_PRESETS.map((em) => (
-              <button
-                key={em}
-                type="button"
-                onClick={() => setIcon(em)}
-                className={`rounded-md border px-2 py-0.5 text-sm transition-colors ${
-                  icon === em
-                    ? "border-primary bg-accent"
-                    : "border-border bg-background hover:bg-muted"
-                }`}
-              >
-                {em}
-              </button>
-            ))}
-            {icon && (
-              <button
-                type="button"
-                onClick={() => setIcon("")}
-                className="px-2 py-0.5 text-xs text-muted-foreground hover:text-foreground"
-              >
-                Clear
-              </button>
-            )}
-          </div>
-
-          {/* Description */}
-          <label className="block space-y-1.5">
-            <span className="text-xs font-medium text-foreground">Description</span>
-            <textarea
-              value={description}
-              onChange={(e) => setDescription(e.target.value)}
-              rows={2}
-              maxLength={600}
-              placeholder="What does this Pilot own? (e.g. Manages feature work, reviews, and releases for this repo)"
-              className="w-full rounded-md border border-border bg-background px-3 py-2 text-sm text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-ring"
-            />
-          </label>
-
-          {/* Provider & Model */}
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            <label className="block space-y-1.5">
-              <span className="text-xs font-medium text-foreground">Provider</span>
-              <select
-                value={providerId}
-                onChange={(e) => setProviderId(e.target.value)}
-                className="w-full rounded-md border border-border bg-background px-3 py-1.5 text-sm text-foreground focus:outline-none focus:ring-1 focus:ring-ring"
-              >
-                <option value="">Project default</option>
-                {providers
-                  .filter((p) => p.available)
-                  .map((p) => (
-                    <option key={p.id} value={p.id}>
-                      {p.displayName} ({p.id})
-                    </option>
-                  ))}
-              </select>
-            </label>
-            <label className="block space-y-1.5">
-              <span className="text-xs font-medium text-foreground">
-                Model {loadingModels ? "(loading…)" : ""}
-              </span>
-              {models.length > 0 ? (
-                <select
-                  value={model}
-                  onChange={(e) => setModel(e.target.value)}
-                  className="w-full rounded-md border border-border bg-background px-3 py-1.5 text-sm text-foreground focus:outline-none focus:ring-1 focus:ring-ring"
-                >
-                  {models.map((m) => (
-                    <option key={m.id} value={m.id}>
-                      {m.displayName}
-                    </option>
-                  ))}
-                </select>
-              ) : (
+        {showOptions && (
+          <div className="space-y-3 rounded-xl border border-border bg-card p-4">
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-[1fr_110px_1fr]">
+              <label className="block space-y-1">
+                <span className="text-[11px] font-medium text-muted-foreground">Name</span>
                 <input
                   type="text"
-                  value={model}
-                  onChange={(e) => setModel(e.target.value)}
-                  placeholder="Provider default"
-                  className="w-full rounded-md border border-border bg-background px-3 py-1.5 text-sm text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-ring"
+                  value={name}
+                  onChange={(e) => setName(e.target.value)}
+                  placeholder="Pilot"
+                  maxLength={80}
+                  className="w-full rounded-md border border-border bg-background px-2.5 py-1.5 text-xs text-foreground focus:outline-none focus:ring-1 focus:ring-ring"
                 />
+              </label>
+              <label className="block space-y-1">
+                <span className="text-[11px] font-medium text-muted-foreground">Emoji</span>
+                <input
+                  type="text"
+                  value={icon}
+                  onChange={(e) => setIcon(e.target.value)}
+                  placeholder="Optional"
+                  maxLength={16}
+                  className="w-full rounded-md border border-border bg-background px-2.5 py-1.5 text-xs text-foreground focus:outline-none focus:ring-1 focus:ring-ring"
+                />
+              </label>
+              <label className="block space-y-1">
+                <span className="text-[11px] font-medium text-muted-foreground">
+                  Drive folder (optional)
+                </span>
+                <input
+                  type="text"
+                  value={drive}
+                  onChange={(e) => setDrive(e.target.value)}
+                  placeholder="Auto from project"
+                  maxLength={64}
+                  className="w-full rounded-md border border-border bg-background px-2.5 py-1.5 font-mono text-xs text-foreground focus:outline-none focus:ring-1 focus:ring-ring"
+                />
+              </label>
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5">
+              {EMOJI_PRESETS.map((em) => (
+                <button
+                  key={em}
+                  type="button"
+                  onClick={() => setIcon(em)}
+                  className={`rounded-md border px-2 py-0.5 text-xs transition-colors ${
+                    icon === em
+                      ? "border-primary bg-accent"
+                      : "border-border bg-background hover:bg-muted"
+                  }`}
+                >
+                  {em}
+                </button>
+              ))}
+              {icon && (
+                <button
+                  type="button"
+                  onClick={() => setIcon("")}
+                  className="rounded-md border border-border px-2 py-0.5 text-[11px] text-muted-foreground hover:text-foreground"
+                >
+                  Clear
+                </button>
               )}
-            </label>
-          </div>
-
-          {/* Environment, Permissions & Drive folder */}
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-            <label className="block space-y-1.5">
-              <span className="text-xs font-medium text-foreground">Environment</span>
-              <select
-                value={environment}
-                onChange={(e) => setEnvironment(e.target.value)}
-                className="w-full rounded-md border border-border bg-background px-2.5 py-1.5 text-xs text-foreground focus:outline-none focus:ring-1 focus:ring-ring"
-              >
-                <option value="project-checkout">Project checkout</option>
-                <option value="project-default">Project default</option>
-              </select>
-            </label>
-            <label className="block space-y-1.5">
-              <span className="text-xs font-medium text-foreground">Permissions</span>
-              <select
-                value={permissionMode}
-                onChange={(e) =>
-                  setPermissionMode(e.target.value as "full" | "accept-edits" | "auto")
-                }
-                className="w-full rounded-md border border-border bg-background px-2.5 py-1.5 text-xs text-foreground focus:outline-none focus:ring-1 focus:ring-ring"
-              >
-                <option value="full">Full</option>
-                <option value="accept-edits">Accept edits</option>
-                <option value="auto">Auto</option>
-              </select>
-            </label>
-            <label className="block space-y-1.5">
-              <span className="text-xs font-medium text-foreground">Drive folder</span>
+            </div>
+            <label className="block space-y-1">
+              <span className="text-[11px] font-medium text-muted-foreground">
+                Description / mandate (optional)
+              </span>
               <input
                 type="text"
-                value={drive}
-                onChange={(e) => setDrive(e.target.value)}
-                placeholder="Auto"
-                maxLength={64}
-                className="w-full rounded-md border border-border bg-background px-2.5 py-1.5 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-ring"
+                value={description}
+                onChange={(e) => setDescription(e.target.value)}
+                placeholder="Owns architecture, crew delegation, QA, and releases."
+                maxLength={600}
+                className="w-full rounded-md border border-border bg-background px-2.5 py-1.5 text-xs text-foreground focus:outline-none focus:ring-1 focus:ring-ring"
               />
             </label>
           </div>
+        )}
 
-          {/* Optional opening prompt */}
-          <label className="block space-y-1.5">
-            <span className="text-xs font-medium text-foreground">
-              Opening message <span className="font-normal text-muted-foreground">(optional)</span>
-            </span>
-            <textarea
-              value={prompt}
-              onChange={(e) => setPrompt(e.target.value)}
-              rows={2}
-              placeholder="Leave blank to start ready and waiting for instructions."
-              className="w-full rounded-md border border-border bg-background px-3 py-2 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-ring"
-            />
-          </label>
-
-          <div className="flex justify-end gap-2 pt-2">
-            <button
-              type="button"
-              onClick={onClose}
-              className="rounded-md border border-border bg-background px-3.5 py-1.5 text-xs font-medium text-foreground hover:bg-accent"
-            >
-              Cancel
-            </button>
-            <button
-              type="submit"
-              disabled={submitting || !projectId}
-              className="rounded-md bg-primary px-4 py-1.5 text-xs font-medium text-primary-foreground hover:opacity-90 disabled:opacity-50"
-            >
-              {submitting ? "Creating…" : "Create Pilot"}
-            </button>
-          </div>
-        </form>
+        <NewThreadComposer
+          {...(defaultSettings?.defaultProvider
+            ? { defaultProviderId: defaultSettings.defaultProvider }
+            : {})}
+          {...(defaultSettings?.defaultModel
+            ? { defaultModel: defaultSettings.defaultModel }
+            : {})}
+          {...(defaultSettings?.defaultReasoningLevel
+            ? { defaultReasoningLevel: defaultSettings.defaultReasoningLevel }
+            : {})}
+          {...(defaultSettings?.defaultPermissionMode
+            ? { defaultPermissionMode: defaultSettings.defaultPermissionMode }
+            : {})}
+          placeholder="Tell your new Pilot what project or goal it owns..."
+          layout="document"
+          draftKey="bb-pilot-new-pilot"
+          onSubmit={handleSubmit}
+        />
       </div>
     </div>
   );

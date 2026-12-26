@@ -2,6 +2,12 @@
 
 All notable changes to `bb-pilot` are documented in this file.
 
+## [0.2.1] - 2026-12-26
+
+### Changed
+- **Native New Pilot composer:** replaced the custom creation modal with bb's native `experimental_NewThreadComposer` surface (full prompt editor, `@`-mentions, attachments, voice, provider/model/reasoning/project/environment/permission pickers), with an optional collapsible `Pilot options` row for Name, Emoji, Description, and Drive folder.
+- **Personal workspace support:** `createPilot` now supports creating Pilots with or without an attached project (`includePersonal: true`).
+
 ## [0.2.0] - 2026-12-26
 
 ### Added

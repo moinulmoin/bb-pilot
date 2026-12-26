@@ -156,6 +156,18 @@ export const rpcContract = defineRpcContract({
         permissionMode: z.enum(["full", "accept-edits", "auto"]).optional(),
         environment: z.string().optional(),
         prompt: z.string().max(8000).optional(),
+        composerInput: z.array(z.unknown()).optional(),
+        composerEnvironment: z.record(z.string(), z.unknown()).optional(),
+        executionInputSources: z.record(z.string(), z.unknown()).optional(),
+        serviceTier: z.string().optional(),
+        sessionOptions: z.record(z.string(), z.unknown()).optional(),
+        sendAt: z.number().optional(),
+        pluginSubmission: z
+          .object({
+            pluginId: z.string(),
+            data: z.unknown(),
+          })
+          .optional(),
         sectionName: z.string().optional(),
         noSection: z.boolean().optional(),
         pin: z.boolean().optional(),
@@ -524,7 +536,7 @@ export default async function plugin(bb: BbPluginApi) {
     fallbackProjectId: string | undefined,
   ): Promise<{ id: string; name: string; defaultHostId: string | null }> {
     const target = projectSelector?.trim() || fallbackProjectId?.trim();
-    const projects = await bb.sdk.projects.list({});
+    const projects = await bb.sdk.projects.list({ includePersonal: true });
     if (!target) {
       throw new PluginCliError("No project specified.", {
         code: "project_required",
@@ -581,6 +593,13 @@ export default async function plugin(bb: BbPluginApi) {
     permissionMode?: "full" | "accept-edits" | "auto";
     environment?: string;
     prompt?: string;
+    composerInput?: unknown[];
+    composerEnvironment?: Record<string, unknown>;
+    executionInputSources?: Record<string, unknown>;
+    serviceTier?: string;
+    sessionOptions?: Record<string, unknown>;
+    sendAt?: number;
+    pluginSubmission?: { pluginId: string; data: unknown };
     sectionName?: string;
     noSection?: boolean;
     pin?: boolean;
@@ -617,8 +636,9 @@ export default async function plugin(bb: BbPluginApi) {
     ].filter(Boolean);
     const prompt = args.prompt?.trim() || defaultPromptLines.join("\n");
 
-    const environment =
-      !envProvider || envProvider === "project-default" || !project.defaultHostId
+    const environment = args.composerEnvironment
+      ? (args.composerEnvironment as Parameters<typeof bb.sdk.threads.spawn>[0]["environment"])
+      : !envProvider || envProvider === "project-default" || !project.defaultHostId
         ? ({ type: "project-default" } as const)
         : ({
             type: "provider",
@@ -627,7 +647,7 @@ export default async function plugin(bb: BbPluginApi) {
             machine: { type: "existing", hostId: project.defaultHostId },
           } as const);
 
-    const spawned = await bb.sdk.threads.spawn({
+    const spawnBase = {
       projectId: project.id,
       title,
       providerId,
@@ -637,7 +657,29 @@ export default async function plugin(bb: BbPluginApi) {
       pinned,
       sectionId: section?.id ?? null,
       environment,
-      prompt,
+      ...(args.executionInputSources
+        ? {
+            executionInputSources: args.executionInputSources as Parameters<
+              typeof bb.sdk.threads.spawn
+            >[0]["executionInputSources"],
+          }
+        : {}),
+      ...(args.serviceTier ? { serviceTier: args.serviceTier } : {}),
+      ...(args.sessionOptions
+        ? {
+            sessionOptions: args.sessionOptions as Parameters<
+              typeof bb.sdk.threads.spawn
+            >[0]["sessionOptions"],
+          }
+        : {}),
+      ...(args.sendAt !== undefined ? { sendAt: args.sendAt } : {}),
+      ...(args.pluginSubmission
+        ? {
+            pluginSubmission: args.pluginSubmission as Parameters<
+              typeof bb.sdk.threads.spawn
+            >[0]["pluginSubmission"],
+          }
+        : {}),
       pluginMetadata: {
         role: "pilot",
         drive: driveName,
@@ -645,7 +687,21 @@ export default async function plugin(bb: BbPluginApi) {
         icon,
         description,
       },
-    });
+    };
+
+    const spawned =
+      args.composerInput && args.composerInput.length > 0
+        ? await bb.sdk.threads.spawn({
+            ...spawnBase,
+            input: args.composerInput as Extract<
+              Parameters<typeof bb.sdk.threads.spawn>[0],
+              { input: unknown }
+            >["input"],
+          })
+        : await bb.sdk.threads.spawn({
+            ...spawnBase,
+            prompt,
+          });
 
     await savePilotRecord(spawned.id, {
       drive: driveName,
@@ -1018,6 +1074,13 @@ export default async function plugin(bb: BbPluginApi) {
         permissionMode: input.permissionMode,
         environment: input.environment,
         prompt: input.prompt,
+        composerInput: input.composerInput,
+        composerEnvironment: input.composerEnvironment,
+        executionInputSources: input.executionInputSources,
+        serviceTier: input.serviceTier,
+        sessionOptions: input.sessionOptions,
+        sendAt: input.sendAt,
+        pluginSubmission: input.pluginSubmission,
         sectionName: input.sectionName,
         noSection: input.noSection,
         pin: input.pin,
