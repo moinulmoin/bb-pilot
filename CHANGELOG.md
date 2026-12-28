@@ -2,6 +2,22 @@
 
 All notable changes to `bb-pilot` are documented in this file.
 
+## [0.3.0] - 2026-12-28
+
+### Added
+- **Multi-project Pilots:** a Pilot can own several bb projects with one default. Attach, remove, and change the default when creating a Pilot or in its Settings; existing Pilots keep their current project as the default.
+- **Owned Projects in Pilot instructions:** each Pilot sees a table of its projects with ID, path, and role.
+- **Cross-project crew:** adopt threads from any project the Pilot owns, and start crew tasks from the Pilots page.
+- **Native thread context menu (`Promote to Pilot`):** right-click any top-level thread (or open its thread menu) to promote it directly into a Pilot without cluttering the Pilots sidebar.
+- `bb pilot start` accepts `--project` more than once.
+
+### Changed
+- **Pilots page (`experimental_sidebar`):** the Pilot list replaces bb's thread list in the sidebar (matching Skills and Plugins), with URL-synced routes per Pilot and tab.
+- **Sidebar `+` button → Create Pilot:** the `+` on the `Pilots` sidebar section is relabeled to **Create Pilot** and opens `CreatePilotModal` in place over any page.
+
+### Removed
+- The Pilots card on bb's Home screen and the `Promote thread` button from the Pilots sidebar header.
+
 ## [0.2.1] - 2026-12-26
 
 ### Changed

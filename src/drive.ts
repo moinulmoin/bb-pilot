@@ -201,11 +201,39 @@ function readTrimmed(filePath: string, maxChars: number): string | null {
   }
 }
 
+export interface OwnedProjectRow {
+  id: string;
+  name: string;
+  path: string | null;
+  isDefault: boolean;
+}
+
+function tableCell(value: string): string {
+  return value.replace(/\s+/gu, " ").replace(/[\\|`]/gu, "\\$&");
+}
+
+function buildOwnedProjectsSection(projects: readonly OwnedProjectRow[]): string {
+  const rows = projects.map(
+    (p) =>
+      `| ${tableCell(p.name)} (${tableCell(p.id)}) | ${p.path ? tableCell(p.path) : "unknown (run `bb project list`)"} | ${p.isDefault ? "Default" : "Attached"} |`,
+  );
+  return [
+    "## Owned Projects",
+    "",
+    "| Project | Path | Role |",
+    "| --- | --- | --- |",
+    ...rows,
+    "",
+    "Spawn crew in the Default project unless the task belongs to an Attached one; then pass that project's ID (in parentheses) to `--project` and omit `--environment`, because environments belong to one project.",
+  ].join("\n");
+}
+
 export function buildPilotInstructions(opts: {
   driveRoot: string;
   driveName: string;
   pilotName?: string;
   pilotDescription?: string;
+  projects?: readonly OwnedProjectRow[];
   docsVaultName?: string;
 }): string {
   const paths = resolveDrivePaths(opts.driveRoot, opts.driveName);
@@ -220,15 +248,19 @@ export function buildPilotInstructions(opts: {
   if (opts.pilotDescription?.trim()) {
     headerLines.push(`Mandate: ${opts.pilotDescription.trim()}`);
   }
+  const projects = opts.projects ?? [];
+  const spawnProject = projects.find((p) => p.isDefault)?.id ?? "$BB_PROJECT_ID";
   headerLines.push(
     `External Pilot Drive (outside git): ${JSON.stringify(paths.driveDir)}`,
     vaultLine,
     `Files: PILOT.md (Pilot-only rules), CREW.md (rules injected into child crew threads), NOTES.md (living plan), reports/ (worker reports), skills/ (procedures).`,
-    `Use native bb tools: \`bb thread spawn --project "$BB_PROJECT_ID" --parent-self --parent-notifications auto ...\` to delegate work to crew threads that wake you automatically when done or blocked; \`bb thread tell\` / \`wait\` / \`output\` to coordinate; \`bb docs\` for Drive files; \`bb tasks\` for tracked issues; \`bb memory\` for durable cross-thread memory.`,
+    `Use native bb tools: \`bb thread spawn --project ${JSON.stringify(spawnProject)} --parent-self --parent-notifications auto ...\` to delegate work to crew threads that wake you automatically when done or blocked; \`bb thread tell\` / \`wait\` / \`output\` to coordinate; \`bb docs\` for Drive files; \`bb tasks\` for tracked issues; \`bb memory\` for durable cross-thread memory.`,
   );
 
   const sections: string[] = [headerLines.join("\n")];
-  let remaining = MAX_TOTAL_PILOT_CHARS - sections[0]!.length;
+  if (projects.length > 0) sections.push(buildOwnedProjectsSection(projects));
+  let remaining =
+    MAX_TOTAL_PILOT_CHARS - sections.reduce((total, section) => total + section.length + 2, 0);
 
   const candidates: Array<{ heading: string; path: string; cap: number }> = [
     { heading: "## Global Pilot Skill", path: paths.globalSkillPath, cap: 10_000 },

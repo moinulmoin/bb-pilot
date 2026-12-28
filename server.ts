@@ -19,13 +19,25 @@ import {
   resolveDrivePaths,
   sanitizeDriveName,
   writeDriveFile,
+  type OwnedProjectRow,
 } from "./src/drive.js";
 
 const PILOT_INDEX_KV_KEY = "pilot-threads-v1";
+const MAX_OWNED_PROJECTS = 50;
+const THREAD_PAGE_SIZE = 200;
+const MAX_LOOSE_THREADS_PER_PROJECT = 100;
 
-interface PilotRecord {
+interface OwnedProjects {
+  /** Every BB project this Pilot owns, in display order. */
+  projectIds: string[];
+  /** Always a member of projectIds; null only when the Pilot owns no project. */
+  defaultProjectId: string | null;
+  /** Mirrors defaultProjectId for callers and records that predate multi-project Pilots. */
+  projectId: string | null;
+}
+
+interface PilotRecord extends OwnedProjects {
   drive: string;
-  projectId: string;
   name: string;
   icon: string;
   description: string;
@@ -34,13 +46,46 @@ interface PilotRecord {
 
 type PilotIndex = Record<string, PilotRecord>;
 
+interface ProjectInfo {
+  id: string;
+  name: string;
+  path: string | null;
+  defaultHostId: string | null;
+}
+
+/** Builds a consistent project set, reading single-project values that only have `projectId`. */
+function normalizeOwnedProjects(raw: {
+  projectIds?: unknown;
+  defaultProjectId?: unknown;
+  projectId?: unknown;
+}): OwnedProjects {
+  const listed = Array.isArray(raw.projectIds) ? raw.projectIds : [raw.projectId];
+  const projectIds = [
+    ...new Set(listed.filter((id): id is string => typeof id === "string" && id.length > 0)),
+  ].slice(0, MAX_OWNED_PROJECTS);
+  const defaultProjectId =
+    projectIds.find((id) => id === raw.defaultProjectId) ?? projectIds[0] ?? null;
+  return { projectIds, defaultProjectId, projectId: defaultProjectId };
+}
+
 const crewThreadSummarySchema = z.object({
   id: z.string(),
   title: z.string().nullable(),
   status: z.string(),
   providerId: z.string(),
   model: z.string().nullable(),
+  projectId: z.string(),
+  projectName: z.string(),
   updatedAt: z.number(),
+});
+
+const ownedProjectSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  path: z.string().nullable(),
+  isDefault: z.boolean(),
+  /** False when the project was deleted from BB but is still attached to the Pilot. */
+  available: z.boolean(),
 });
 
 const pilotSummarySchema = z.object({
@@ -50,8 +95,11 @@ const pilotSummarySchema = z.object({
   description: z.string(),
   title: z.string().nullable(),
   status: z.string(),
-  projectId: z.string(),
-  projectName: z.string(),
+  projectId: z.string().nullable(),
+  projectName: z.string().nullable(),
+  projectIds: z.array(z.string()),
+  defaultProjectId: z.string().nullable(),
+  projects: z.array(ownedProjectSchema),
   providerId: z.string(),
   model: z.string().nullable(),
   sectionId: z.string().nullable(),
@@ -82,6 +130,7 @@ const looseThreadSummarySchema = z.object({
   title: z.string().nullable(),
   status: z.string(),
   projectId: z.string(),
+  projectName: z.string(),
   providerId: z.string(),
   parentThreadId: z.string().nullable(),
   updatedAt: z.number(),
@@ -117,12 +166,41 @@ export type PilotSummary = z.infer<typeof pilotSummarySchema>;
 export type ProjectSummary = z.infer<typeof projectSummarySchema>;
 export type ProviderSummary = z.infer<typeof providerSummarySchema>;
 export type LooseThreadSummary = z.infer<typeof looseThreadSummarySchema>;
+const threadContextOutputSchema = z.discriminatedUnion("kind", [
+  z.object({
+    kind: z.literal("pilot"),
+    pilot: pilotSummarySchema,
+    driveRoot: z.string(),
+  }),
+  z.object({
+    kind: z.literal("crew"),
+    parentPilotThreadId: z.string(),
+    parentPilotName: z.string(),
+    drive: z.string(),
+  }),
+  z.object({
+    kind: z.literal("unconfigured-in-section"),
+    threadId: z.string(),
+    title: z.string(),
+    projectId: z.string(),
+    sectionName: z.string(),
+  }),
+  z.object({
+    kind: z.literal("none"),
+  }),
+]);
+
 export type PilotStatePayload = z.infer<typeof getStateOutputSchema>;
+export type ThreadPilotContext = z.infer<typeof threadContextOutputSchema>;
 
 export const rpcContract = defineRpcContract({
   getState: {
     input: z.null(),
     output: getStateOutputSchema,
+  },
+  getThreadContext: {
+    input: z.object({ threadId: z.string().min(1) }).strict(),
+    output: threadContextOutputSchema,
   },
   listProviderModels: {
     input: z
@@ -145,7 +223,9 @@ export const rpcContract = defineRpcContract({
   createPilot: {
     input: z
       .object({
-        projectId: z.string().min(1),
+        projectId: z.string().min(1).optional(),
+        projectIds: z.array(z.string().min(1)).max(MAX_OWNED_PROJECTS).optional(),
+        defaultProjectId: z.string().min(1).nullable().optional(),
         name: z.string().max(80).optional(),
         icon: z.string().max(16).optional(),
         description: z.string().max(600).optional(),
@@ -182,6 +262,8 @@ export const rpcContract = defineRpcContract({
       description: z.string(),
       projectId: z.string(),
       projectName: z.string(),
+      projectIds: z.array(z.string()),
+      defaultProjectId: z.string().nullable(),
       sectionId: z.string().nullable(),
       sectionName: z.string().nullable(),
       drive: z.string(),
@@ -197,6 +279,8 @@ export const rpcContract = defineRpcContract({
         icon: z.string().max(16).optional(),
         description: z.string().max(600).optional(),
         syncTitle: z.boolean().optional(),
+        projectIds: z.array(z.string().min(1)).max(MAX_OWNED_PROJECTS).optional(),
+        defaultProjectId: z.string().min(1).nullable().optional(),
       })
       .strict(),
     output: z.object({
@@ -205,6 +289,9 @@ export const rpcContract = defineRpcContract({
       icon: z.string(),
       description: z.string(),
       title: z.string(),
+      projectId: z.string().nullable(),
+      projectIds: z.array(z.string()),
+      defaultProjectId: z.string().nullable(),
     }),
   },
   promoteThread: {
@@ -228,6 +315,8 @@ export const rpcContract = defineRpcContract({
       description: z.string(),
       projectId: z.string(),
       projectName: z.string(),
+      projectIds: z.array(z.string()),
+      defaultProjectId: z.string().nullable(),
       sectionId: z.string().nullable(),
       sectionName: z.string().nullable(),
       drive: z.string(),
@@ -257,6 +346,20 @@ export const rpcContract = defineRpcContract({
     output: z.object({
       pilotThreadId: z.string(),
       threadId: z.string(),
+    }),
+  },
+  spawnCrew: {
+    input: z
+      .object({
+        pilotThreadId: z.string().min(1),
+        prompt: z.string().trim().min(1).max(8000),
+        projectId: z.string().min(1).optional(),
+      })
+      .strict(),
+    output: z.object({
+      pilotThreadId: z.string(),
+      threadId: z.string(),
+      projectId: z.string(),
     }),
   },
   releaseThread: {
@@ -302,11 +405,6 @@ export const rpcContract = defineRpcContract({
   },
 });
 
-function composeThreadTitle(name: string, icon: string): string {
-  const cleanName = name.trim() || "Pilot";
-  const cleanIcon = icon.trim();
-  return cleanIcon ? `${cleanIcon} ${cleanName}` : cleanName;
-}
 
 export default async function plugin(bb: BbPluginApi) {
   const settingsDef = bb.settings.define({
@@ -387,11 +485,13 @@ export default async function plugin(bb: BbPluginApi) {
   async function loadPilotIndex(): Promise<void> {
     const saved = await bb.storage.kv.get<Record<string, Partial<PilotRecord>>>(PILOT_INDEX_KV_KEY);
     if (!saved || typeof saved !== "object") return;
+    let migrated = false;
     for (const [threadId, rec] of Object.entries(saved)) {
-      if (rec && isValidDriveName(rec.drive) && typeof rec.projectId === "string") {
+      if (rec && isValidDriveName(rec.drive)) {
+        migrated ||= !Array.isArray(rec.projectIds);
         pilotIndex.set(threadId, {
           drive: rec.drive,
-          projectId: rec.projectId,
+          ...normalizeOwnedProjects(rec),
           name: typeof rec.name === "string" && rec.name.trim() ? rec.name.trim() : "Pilot",
           icon: typeof rec.icon === "string" ? rec.icon.trim() : "",
           description: typeof rec.description === "string" ? rec.description.trim() : "",
@@ -399,6 +499,7 @@ export default async function plugin(bb: BbPluginApi) {
         });
       }
     }
+    if (migrated) await persistPilotIndex();
   }
 
   async function savePilotRecord(threadId: string, record: PilotRecord): Promise<void> {
@@ -414,11 +515,50 @@ export default async function plugin(bb: BbPluginApi) {
     return existed;
   }
 
+  // agents.configure is synchronous, so project names and paths are read from this cache.
+  const projectCache = new Map<string, ProjectInfo>();
+
+  async function refreshProjects(): Promise<ProjectInfo[]> {
+    const projects = (await bb.sdk.projects.list({ includePersonal: true })).map((p) => {
+      const source = p.sources.find((s) => s.isDefault) ?? p.sources[0];
+      return {
+        id: p.id,
+        name: p.name,
+        defaultHostId: source?.hostId ?? null,
+        path: source && "path" in source && typeof source.path === "string" ? source.path : null,
+      };
+    });
+    projectCache.clear();
+    for (const project of projects) projectCache.set(project.id, project);
+    return projects;
+  }
+
+  function refreshProjectsInBackground(): void {
+    refreshProjects().catch((err: unknown) => {
+      bb.log.warn(`Could not refresh projects: ${err instanceof Error ? err.message : String(err)}`);
+    });
+  }
+
+  function describeOwnedProjects(owned: OwnedProjects): Array<OwnedProjectRow & { available: boolean }> {
+    return owned.projectIds.map((id) => {
+      const project = projectCache.get(id);
+      return {
+        id,
+        name: project?.name ?? id,
+        path: project?.path ?? null,
+        isDefault: id === owned.defaultProjectId,
+        available: project !== undefined,
+      };
+    });
+  }
+
   await loadPilotIndex();
+  refreshProjectsInBackground();
   bb.log.info(`Pilot plugin loaded (${pilotIndex.size} tracked Pilot thread(s))`);
 
   // Keep Pilot index & UI live on thread lifecycle events
   const notifyIfRelevant = (thread: { id: string; parentThreadId?: string | null }, reason: string) => {
+    if (pilotIndex.has(thread.id)) refreshProjectsInBackground();
     if (pilotIndex.has(thread.id) || (thread.parentThreadId && pilotIndex.has(thread.parentThreadId))) {
       bb.realtime.publish("pilots:changed", { reason, threadId: thread.id });
     }
@@ -429,7 +569,18 @@ export default async function plugin(bb: BbPluginApi) {
   bb.events.on("thread.failed", ({ thread }) => notifyIfRelevant(thread, "failed"));
   bb.events.on("thread.archived", ({ thread }) => notifyIfRelevant(thread, "archived"));
   bb.events.on("thread.unarchived", ({ thread }) => notifyIfRelevant(thread, "unarchived"));
-  bb.events.on("thread.created", ({ thread }) => notifyIfRelevant(thread, "created"));
+  bb.events.on("thread.created", async ({ thread }) => {
+    if (pilotIndex.has(thread.id) || (thread.parentThreadId && pilotIndex.has(thread.parentThreadId))) {
+      bb.realtime.publish("pilots:changed", { reason: "created", threadId: thread.id });
+      return;
+    }
+    if (thread.sectionId) {
+      const section = await findPilotSection();
+      if (section && thread.sectionId === section.id) {
+        bb.realtime.publish("pilots:changed", { reason: "created-in-section", threadId: thread.id });
+      }
+    }
+  });
   bb.events.on("thread.deleted", async ({ thread }) => {
     const removed = await deletePilotRecord(thread.id);
     if (removed || (thread.parentThreadId && pilotIndex.has(thread.parentThreadId))) {
@@ -458,10 +609,19 @@ export default async function plugin(bb: BbPluginApi) {
       const pilotDescription =
         existing?.description ??
         (typeof meta.description === "string" ? meta.description.trim() : "");
+      const owned =
+        existing ??
+        normalizeOwnedProjects({
+          projectIds: meta.projectIds,
+          defaultProjectId: meta.defaultProjectId,
+          projectId: context.project.id,
+        });
       if (!existing) {
         pilotIndex.set(context.thread.id, {
           drive: metaDrive,
-          projectId: context.project.id,
+          projectIds: owned.projectIds,
+          defaultProjectId: owned.defaultProjectId,
+          projectId: owned.projectId,
           name: pilotName,
           icon: typeof meta.icon === "string" ? meta.icon.trim() : "",
           description: pilotDescription,
@@ -473,6 +633,7 @@ export default async function plugin(bb: BbPluginApi) {
         driveName: metaDrive,
         pilotName,
         pilotDescription,
+        projects: describeOwnedProjects(owned),
         docsVaultName: currentSettings.docsVaultName.trim() || undefined,
       });
       return {
@@ -531,31 +692,13 @@ export default async function plugin(bb: BbPluginApi) {
     return { id: created.id, name: created.name };
   }
 
-  async function resolveProject(
-    projectSelector: string | undefined,
-    fallbackProjectId: string | undefined,
-  ): Promise<{ id: string; name: string; defaultHostId: string | null }> {
-    const target = projectSelector?.trim() || fallbackProjectId?.trim();
-    const projects = await bb.sdk.projects.list({ includePersonal: true });
-    if (!target) {
-      throw new PluginCliError("No project specified.", {
-        code: "project_required",
-        hint: "Pass --project <project-id-or-name> (run `bb project list` to see available projects).",
-      });
-    }
-    const pickHost = (sources: ReadonlyArray<{ hostId: string; isDefault: boolean }>) =>
-      sources.find((s) => s.isDefault)?.hostId ?? sources[0]?.hostId ?? null;
+  function matchProject(projects: readonly ProjectInfo[], selector: string): ProjectInfo {
+    const target = selector.trim();
     const byId = projects.find((p) => p.id === target);
-    if (byId) return { id: byId.id, name: byId.name, defaultHostId: pickHost(byId.sources) };
+    if (byId) return byId;
     const lower = target.toLowerCase();
     const byName = projects.filter((p) => p.name.toLowerCase() === lower);
-    if (byName.length === 1) {
-      return {
-        id: byName[0]!.id,
-        name: byName[0]!.name,
-        defaultHostId: pickHost(byName[0]!.sources),
-      };
-    }
+    if (byName.length === 1) return byName[0]!;
     if (byName.length > 1) {
       throw new PluginCliError(`Multiple projects match ${JSON.stringify(target)}.`, {
         code: "ambiguous_project",
@@ -566,6 +709,30 @@ export default async function plugin(bb: BbPluginApi) {
       code: "project_not_found",
       hint: "Run `bb project list` to list available projects.",
     });
+  }
+
+  async function listActiveThreads() {
+    const threads: Awaited<ReturnType<typeof bb.sdk.threads.list>> = [];
+    for (let offset = 0; ; offset += THREAD_PAGE_SIZE) {
+      const page = await bb.sdk.threads.list({ archived: false, limit: THREAD_PAGE_SIZE, offset });
+      threads.push(...page);
+      if (page.length < THREAD_PAGE_SIZE) return threads;
+    }
+  }
+
+  function resolveEnvironment(
+    envProvider: string,
+    hostId: string | null,
+  ): Parameters<typeof bb.sdk.threads.spawn>[0]["environment"] {
+    if (!envProvider || envProvider === "project-default" || !hostId) {
+      return { type: "project-default" };
+    }
+    return {
+      type: "provider",
+      environmentProviderId: envProvider,
+      inputs: {},
+      machine: { type: "existing", hostId },
+    };
   }
 
   function deriveDriveSlug(projectName: string, pilotName: string, override?: string): string {
@@ -581,8 +748,9 @@ export default async function plugin(bb: BbPluginApi) {
   }
 
   async function createPilotCore(args: {
-    projectSelector?: string;
-    fallbackProjectId?: string;
+    /** Project IDs or exact names; the first is the default unless defaultProjectId names another. */
+    projectSelectors: string[];
+    defaultProjectId?: string | null;
     name?: string;
     icon?: string;
     description?: string;
@@ -605,7 +773,20 @@ export default async function plugin(bb: BbPluginApi) {
     pin?: boolean;
     noPin?: boolean;
   }) {
-    const project = await resolveProject(args.projectSelector, args.fallbackProjectId);
+    const selectors = args.projectSelectors.filter((selector) => selector.trim());
+    if (selectors.length === 0) {
+      throw new PluginCliError("No project specified.", {
+        code: "project_required",
+        hint: "Pass --project <project-id-or-name> (run `bb project list` to see available projects).",
+      });
+    }
+    const allProjects = await refreshProjects();
+    const ownedProjects = selectors.map((selector) => matchProject(allProjects, selector));
+    const owned = normalizeOwnedProjects({
+      projectIds: ownedProjects.map((p) => p.id),
+      defaultProjectId: args.defaultProjectId,
+    });
+    const project = ownedProjects.find((p) => p.id === owned.defaultProjectId)!;
     const name = args.name?.trim() || "Pilot";
     const icon = args.icon?.trim() || "";
     const description = args.description?.trim() || "";
@@ -625,12 +806,14 @@ export default async function plugin(bb: BbPluginApi) {
     const permissionMode: "full" | "accept-edits" | "auto" =
       rawPermission === "accept-edits" || rawPermission === "auto" ? rawPermission : "full";
     const envProvider = args.environment?.trim() || currentSettings.defaultEnvironment.trim();
-    const title = composeThreadTitle(name, icon);
+    const title = name.trim() || "Pilot";
     const section = await ensurePilotSection(args.sectionName, args.noSection);
     const pinned = args.noPin ? false : args.pin ? true : currentSettings.autoPin;
 
     const defaultPromptLines = [
-      `You are now active as ${title} for project ${project.name}.`,
+      owned.projectIds.length > 1
+        ? `You are now active as ${title}. You own ${owned.projectIds.length} projects; ${project.name} is the default.`
+        : `You are now active as ${title} for project ${project.name}.`,
       description ? `Role & scope: ${description}` : "",
       `Confirm you can see your external Pilot Drive at ${paths.driveDir}, review NOTES.md, and wait for instructions.`,
     ].filter(Boolean);
@@ -638,14 +821,7 @@ export default async function plugin(bb: BbPluginApi) {
 
     const environment = args.composerEnvironment
       ? (args.composerEnvironment as Parameters<typeof bb.sdk.threads.spawn>[0]["environment"])
-      : !envProvider || envProvider === "project-default" || !project.defaultHostId
-        ? ({ type: "project-default" } as const)
-        : ({
-            type: "provider",
-            environmentProviderId: envProvider,
-            inputs: {},
-            machine: { type: "existing", hostId: project.defaultHostId },
-          } as const);
+      : resolveEnvironment(envProvider, project.defaultHostId);
 
     const spawnBase = {
       projectId: project.id,
@@ -686,6 +862,8 @@ export default async function plugin(bb: BbPluginApi) {
         name,
         icon,
         description,
+        projectIds: owned.projectIds,
+        defaultProjectId: owned.defaultProjectId,
       },
     };
 
@@ -705,7 +883,7 @@ export default async function plugin(bb: BbPluginApi) {
 
     await savePilotRecord(spawned.id, {
       drive: driveName,
-      projectId: project.id,
+      ...owned,
       name,
       icon,
       description,
@@ -721,6 +899,8 @@ export default async function plugin(bb: BbPluginApi) {
       description,
       projectId: project.id,
       projectName: project.name,
+      projectIds: owned.projectIds,
+      defaultProjectId: owned.defaultProjectId,
       providerId: providerId ?? null,
       model: model ?? null,
       sectionId: section?.id ?? null,
@@ -744,8 +924,10 @@ export default async function plugin(bb: BbPluginApi) {
     noPin?: boolean;
   }) {
     const thread = await bb.sdk.threads.get({ threadId: args.threadId });
-    const project = await resolveProject(thread.projectId, undefined);
+    const allProjects = await refreshProjects();
     const existing = pilotIndex.get(args.threadId);
+    const owned = existing ?? normalizeOwnedProjects({ projectId: thread.projectId });
+    const project = matchProject(allProjects, thread.projectId);
     const name = args.name?.trim() || existing?.name || thread.title?.trim() || "Pilot";
     const icon = args.icon !== undefined ? args.icon.trim() : existing?.icon ?? "";
     const description =
@@ -763,7 +945,15 @@ export default async function plugin(bb: BbPluginApi) {
 
     await bb.sdk.threads.updatePluginMetadata({
       threadId: args.threadId,
-      set: { role: "pilot", drive: driveName, name, icon, description },
+      set: {
+        role: "pilot",
+        drive: driveName,
+        name,
+        icon,
+        description,
+        projectIds: owned.projectIds,
+        defaultProjectId: owned.defaultProjectId,
+      },
     });
 
     const updatePayload: {
@@ -772,8 +962,8 @@ export default async function plugin(bb: BbPluginApi) {
       title?: string;
     } = { threadId: args.threadId };
     if (section) updatePayload.sectionId = section.id;
-    if (args.name !== undefined || args.icon !== undefined) {
-      updatePayload.title = composeThreadTitle(name, icon);
+    if (args.name !== undefined) {
+      updatePayload.title = name.trim() || "Pilot";
     }
     if (updatePayload.sectionId || updatePayload.title) {
       await bb.sdk.threads.update(updatePayload);
@@ -787,7 +977,9 @@ export default async function plugin(bb: BbPluginApi) {
 
     await savePilotRecord(args.threadId, {
       drive: driveName,
-      projectId: project.id,
+      projectIds: owned.projectIds,
+      defaultProjectId: owned.defaultProjectId,
+      projectId: owned.projectId,
       name,
       icon,
       description,
@@ -802,6 +994,8 @@ export default async function plugin(bb: BbPluginApi) {
       description,
       projectId: project.id,
       projectName: project.name,
+      projectIds: owned.projectIds,
+      defaultProjectId: owned.defaultProjectId,
       sectionId: section?.id ?? null,
       sectionName: section?.name ?? null,
       drive: driveName,
@@ -816,6 +1010,8 @@ export default async function plugin(bb: BbPluginApi) {
     icon?: string;
     description?: string;
     syncTitle?: boolean;
+    projectIds?: string[];
+    defaultProjectId?: string | null;
   }) {
     const existing = pilotIndex.get(args.threadId);
     if (!existing) {
@@ -827,11 +1023,30 @@ export default async function plugin(bb: BbPluginApi) {
     const icon = args.icon !== undefined ? args.icon.trim() : existing.icon;
     const description =
       args.description !== undefined ? args.description.trim() : existing.description;
-    const title = composeThreadTitle(name, icon);
+    const title = name.trim() || "Pilot";
+    const owned = normalizeOwnedProjects({
+      projectIds: args.projectIds ?? existing.projectIds,
+      defaultProjectId:
+        args.defaultProjectId !== undefined ? args.defaultProjectId : existing.defaultProjectId,
+    });
+    // A deleted project may stay attached until the user removes it, but cannot be newly added.
+    const added = owned.projectIds.filter((id) => !existing.projectIds.includes(id));
+    if (added.length > 0) {
+      const allProjects = await refreshProjects();
+      for (const id of added) matchProject(allProjects, id);
+    }
 
     await bb.sdk.threads.updatePluginMetadata({
       threadId: args.threadId,
-      set: { role: "pilot", drive: existing.drive, name, icon, description },
+      set: {
+        role: "pilot",
+        drive: existing.drive,
+        name,
+        icon,
+        description,
+        projectIds: owned.projectIds,
+        defaultProjectId: owned.defaultProjectId,
+      },
     });
 
     if (args.syncTitle !== false) {
@@ -840,6 +1055,7 @@ export default async function plugin(bb: BbPluginApi) {
 
     await savePilotRecord(args.threadId, {
       ...existing,
+      ...owned,
       name,
       icon,
       description,
@@ -852,6 +1068,7 @@ export default async function plugin(bb: BbPluginApi) {
       icon,
       description,
       title,
+      ...owned,
     };
   }
 
@@ -860,7 +1077,15 @@ export default async function plugin(bb: BbPluginApi) {
     try {
       await bb.sdk.threads.updatePluginMetadata({
         threadId,
-        remove: ["role", "drive", "name", "icon", "description"],
+        remove: [
+          "role",
+          "drive",
+          "name",
+          "icon",
+          "description",
+          "projectIds",
+          "defaultProjectId",
+        ],
       });
     } catch {
       // Ignore if thread already deleted or has no metadata
@@ -894,9 +1119,10 @@ export default async function plugin(bb: BbPluginApi) {
       });
     }
     const thread = await bb.sdk.threads.get({ threadId });
-    if (thread.projectId !== pilot.projectId) {
-      throw new PluginCliError("Crew thread must belong to the same project as the Pilot.", {
+    if (!pilot.projectIds.includes(thread.projectId)) {
+      throw new PluginCliError("Crew thread must belong to a project this Pilot owns.", {
         code: "project_mismatch",
+        hint: "Attach the thread's project in the Pilot's Settings tab first.",
       });
     }
     await bb.sdk.threads.update({
@@ -908,6 +1134,39 @@ export default async function plugin(bb: BbPluginApi) {
     return { pilotThreadId, threadId };
   }
 
+  async function spawnCrewCore(args: {
+    pilotThreadId: string;
+    prompt: string;
+    projectId?: string;
+  }) {
+    const pilot = pilotIndex.get(args.pilotThreadId);
+    if (!pilot) {
+      throw new PluginCliError(`Pilot not found: ${args.pilotThreadId}`, {
+        code: "pilot_not_found",
+      });
+    }
+    const projectId = args.projectId ?? pilot.defaultProjectId;
+    if (!projectId || !pilot.projectIds.includes(projectId)) {
+      throw new PluginCliError("Crew tasks need a project this Pilot owns.", {
+        code: "project_mismatch",
+        hint: "Attach a project in the Pilot's Settings tab first.",
+      });
+    }
+    const project = matchProject(await refreshProjects(), projectId);
+    const spawned = await bb.sdk.threads.spawn({
+      projectId: project.id,
+      prompt: args.prompt,
+      parentThreadId: args.pilotThreadId,
+      parentNotifications: "auto",
+      environment: resolveEnvironment(
+        currentSettings.defaultEnvironment.trim(),
+        project.defaultHostId,
+      ),
+    });
+    bb.realtime.publish("pilots:changed", { reason: "crew-spawned", threadId: spawned.id });
+    return { pilotThreadId: args.pilotThreadId, threadId: spawned.id, projectId: project.id };
+  }
+
   async function releaseThreadCore(threadId: string) {
     await bb.sdk.threads.update({
       threadId,
@@ -917,93 +1176,92 @@ export default async function plugin(bb: BbPluginApi) {
     return { threadId };
   }
 
+  type ThreadRow = Awaited<ReturnType<typeof bb.sdk.threads.list>>[number];
+
+  function toPilotSummary(
+    thread: Pick<
+      ThreadRow,
+      "id" | "title" | "status" | "providerId" | "sectionId" | "pinnedAt" | "updatedAt"
+    >,
+    rec: PilotRecord,
+    crew: readonly ThreadRow[],
+  ): PilotSummary {
+    const defaultProject = rec.defaultProjectId ? projectCache.get(rec.defaultProjectId) : undefined;
+    return {
+      threadId: thread.id,
+      name: rec.name,
+      icon: rec.icon,
+      description: rec.description,
+      title: thread.title,
+      status: thread.status,
+      projectId: rec.projectId,
+      projectName: defaultProject?.name ?? rec.defaultProjectId,
+      projectIds: rec.projectIds,
+      defaultProjectId: rec.defaultProjectId,
+      projects: describeOwnedProjects(rec),
+      providerId: thread.providerId,
+      model: null,
+      sectionId: thread.sectionId ?? null,
+      pinned: Boolean(thread.pinnedAt),
+      drive: rec.drive,
+      driveDir: resolveDrivePaths(currentSettings.driveRoot, rec.drive).driveDir,
+      createdAt: rec.createdAt,
+      updatedAt: thread.updatedAt,
+      crew: [...crew]
+        .sort((a, b) => b.updatedAt - a.updatedAt)
+        .map((c) => ({
+          id: c.id,
+          title: c.title,
+          status: c.status,
+          providerId: c.providerId,
+          model: null,
+          projectId: c.projectId,
+          projectName: projectCache.get(c.projectId)?.name ?? c.projectId,
+          updatedAt: c.updatedAt,
+        })),
+    };
+  }
+
   async function getFullState() {
-    const [projects, providers, allThreads, section] = await Promise.all([
-      bb.sdk.projects.list({}),
+    const [projectSummaries, providers, activeThreads, section] = await Promise.all([
+      refreshProjects(),
       bb.sdk.providers.list({}),
-      bb.sdk.threads.list({ limit: 200 }),
+      listActiveThreads(),
       findPilotSection(),
     ]);
+    activeThreads.sort((a, b) => b.updatedAt - a.updatedAt);
 
-    const projectMap = new Map(projects.map((p) => [p.id, p]));
-    const activeThreads = allThreads.filter((t) => !t.archivedAt);
-
-    // Group active child threads by parentThreadId
-    const childrenByParent = new Map<string, typeof activeThreads>();
+    const crewByPilot = new Map<string, ThreadRow[]>();
+    const looseThreads: LooseThreadSummary[] = [];
+    const looseCountByProject = new Map<string, number>();
     for (const t of activeThreads) {
       if (t.parentThreadId) {
-        const list = childrenByParent.get(t.parentThreadId) ?? [];
-        list.push(t);
-        childrenByParent.set(t.parentThreadId, list);
+        if (!pilotIndex.has(t.parentThreadId)) continue;
+        const crew = crewByPilot.get(t.parentThreadId);
+        if (crew) crew.push(t);
+        else crewByPilot.set(t.parentThreadId, [t]);
+        continue;
       }
-    }
-
-    const pilotIds = [...pilotIndex.keys()];
-    const pilotThreads =
-      pilotIds.length > 0
-        ? (await bb.sdk.threads.list({ threadIds: pilotIds.slice(0, 200), limit: 200 })).filter(
-            (t) => !t.archivedAt,
-          )
-        : [];
-
-    const pilots = pilotThreads
-      .map((t) => {
-        const rec = pilotIndex.get(t.id)!;
-        const proj = projectMap.get(t.projectId);
-        const crew = (childrenByParent.get(t.id) ?? [])
-          .sort((a, b) => b.updatedAt - a.updatedAt)
-          .map((c) => ({
-            id: c.id,
-            title: c.title,
-            status: c.status,
-            providerId: c.providerId,
-            model: null as string | null,
-            updatedAt: c.updatedAt,
-          }));
-        return {
-          threadId: t.id,
-          name: rec.name,
-          icon: rec.icon,
-          description: rec.description,
-          title: t.title,
-          status: t.status,
-          projectId: t.projectId,
-          projectName: proj?.name ?? t.projectId,
-          providerId: t.providerId,
-          model: null as string | null,
-          sectionId: t.sectionId ?? null,
-          pinned: Boolean(t.pinnedAt),
-          drive: rec.drive,
-          driveDir: resolveDrivePaths(currentSettings.driveRoot, rec.drive).driveDir,
-          createdAt: rec.createdAt,
-          updatedAt: t.updatedAt,
-          crew,
-        };
-      })
-      .sort((a, b) => b.updatedAt - a.updatedAt);
-
-    const looseThreads = activeThreads
-      .filter((t) => !pilotIndex.has(t.id) && !t.parentThreadId)
-      .sort((a, b) => b.updatedAt - a.updatedAt)
-      .slice(0, 80)
-      .map((t) => ({
+      if (pilotIndex.has(t.id)) continue;
+      // Capped per project so a busy project cannot hide another project's adoptable threads.
+      const count = looseCountByProject.get(t.projectId) ?? 0;
+      if (count >= MAX_LOOSE_THREADS_PER_PROJECT) continue;
+      looseCountByProject.set(t.projectId, count + 1);
+      looseThreads.push({
         id: t.id,
         title: t.title,
         status: t.status,
         projectId: t.projectId,
+        projectName: projectCache.get(t.projectId)?.name ?? t.projectId,
         providerId: t.providerId,
-        parentThreadId: t.parentThreadId ?? null,
+        parentThreadId: null,
         updatedAt: t.updatedAt,
-      }));
+      });
+    }
 
-    const projectSummaries = projects.map((p) => {
-      const def = p.sources.find((s) => s.isDefault) ?? p.sources[0];
-      return {
-        id: p.id,
-        name: p.name,
-        defaultHostId: def?.hostId ?? null,
-        path: def && "path" in def && typeof def.path === "string" ? def.path : null,
-      };
+    const pilots = activeThreads.flatMap((t) => {
+      const rec = pilotIndex.get(t.id);
+      return rec ? [toPilotSummary(t, rec, crewByPilot.get(t.id) ?? [])] : [];
     });
 
     const providerSummaries = providers.map((p) => ({
@@ -1043,6 +1301,56 @@ export default async function plugin(bb: BbPluginApi) {
     async getState() {
       return getFullState();
     },
+    async getThreadContext({ threadId }) {
+      const rec = pilotIndex.get(threadId);
+      if (rec) {
+        const [thread, crew] = await Promise.all([
+          bb.sdk.threads.get({ threadId }),
+          bb.sdk.threads.list({
+            parentThreadId: threadId,
+            archived: false,
+            limit: THREAD_PAGE_SIZE,
+          }),
+          refreshProjects(),
+        ]);
+        return {
+          kind: "pilot" as const,
+          driveRoot: currentSettings.driveRoot,
+          pilot: toPilotSummary(thread, rec, crew),
+        };
+      }
+
+      try {
+        const thread = await bb.sdk.threads.get({ threadId });
+        if (thread.parentThreadId) {
+          const parentRec = pilotIndex.get(thread.parentThreadId);
+          if (parentRec) {
+            return {
+              kind: "crew" as const,
+              parentPilotThreadId: thread.parentThreadId,
+              parentPilotName: parentRec.name,
+              drive: parentRec.drive,
+            };
+          }
+        }
+        if (thread.sectionId) {
+          const section = await findPilotSection();
+          if (section && thread.sectionId === section.id) {
+            return {
+              kind: "unconfigured-in-section" as const,
+              threadId: thread.id,
+              title: thread.title || "Pilot",
+              projectId: thread.projectId,
+              sectionName: section.name,
+            };
+          }
+        }
+      } catch {
+        // Thread may not exist or be inaccessible
+      }
+
+      return { kind: "none" as const };
+    },
     async listProviderModels({ providerId, projectId }) {
       const res = await bb.sdk.providers.models({
         providerId,
@@ -1063,7 +1371,8 @@ export default async function plugin(bb: BbPluginApi) {
     },
     async createPilot(input) {
       const res = await createPilotCore({
-        projectSelector: input.projectId,
+        projectSelectors: input.projectIds ?? (input.projectId ? [input.projectId] : []),
+        defaultProjectId: input.defaultProjectId ?? input.projectId,
         name: input.name,
         icon: input.icon,
         description: input.description,
@@ -1094,6 +1403,8 @@ export default async function plugin(bb: BbPluginApi) {
         description: res.description,
         projectId: res.projectId,
         projectName: res.projectName,
+        projectIds: res.projectIds,
+        defaultProjectId: res.defaultProjectId,
         sectionId: res.sectionId,
         sectionName: res.sectionName,
         drive: res.drive,
@@ -1112,6 +1423,9 @@ export default async function plugin(bb: BbPluginApi) {
     },
     async adoptThread({ pilotThreadId, threadId }) {
       return adoptThreadCore(pilotThreadId, threadId);
+    },
+    async spawnCrew(input) {
+      return spawnCrewCore(input);
     },
     async releaseThread({ threadId }) {
       return releaseThreadCore(threadId);
@@ -1155,7 +1469,9 @@ export default async function plugin(bb: BbPluginApi) {
           options: {
             project: {
               type: "string",
-              description: "Project ID or exact project name (defaults to current thread project)",
+              repeatable: true,
+              description:
+                "Project ID or exact project name; repeat to attach several, the first is the default (defaults to current thread project)",
             },
             name: {
               type: "string",
@@ -1223,8 +1539,11 @@ export default async function plugin(bb: BbPluginApi) {
           },
           async run({ options }, ctx) {
             const payload = await createPilotCore({
-              projectSelector: options.project,
-              fallbackProjectId: ctx.projectId,
+              projectSelectors: options.project?.length
+                ? options.project
+                : ctx.projectId
+                  ? [ctx.projectId]
+                  : [],
               name: options.name,
               icon: options.icon,
               description: options.description,
@@ -1374,7 +1693,7 @@ export default async function plugin(bb: BbPluginApi) {
         }),
 
         adopt: cliCommand({
-          summary: "Add an existing same-project thread into a Pilot's crew",
+          summary: "Add an existing thread from any of the Pilot's projects to its crew",
           options: {
             pilot: {
               type: "string",
@@ -1448,11 +1767,11 @@ export default async function plugin(bb: BbPluginApi) {
           },
           async run({ options }) {
             const filterProject = options.project
-              ? await resolveProject(options.project, undefined)
+              ? matchProject(await refreshProjects(), options.project)
               : null;
             const state = await getFullState();
             const rows = state.pilots.filter(
-              (p) => !filterProject || p.projectId === filterProject.id,
+              (p) => !filterProject || p.projectIds.includes(filterProject.id),
             );
 
             if (options.json) {
@@ -1464,7 +1783,7 @@ export default async function plugin(bb: BbPluginApi) {
             const lines = rows.map((r) => {
               const label = r.icon ? `${r.icon} ${r.name}` : r.name;
               const desc = r.description ? ` — ${r.description}` : "";
-              return `${r.threadId}  [${r.status}]  ${label} (${r.projectName})  crew=${r.crew.length}  drive=${r.drive} (${r.providerId})${desc}`;
+              return `${r.threadId}  [${r.status}]  ${label} (${r.projects.map((p) => p.name).join(", ") || "no project"})  crew=${r.crew.length}  drive=${r.drive} (${r.providerId})${desc}`;
             });
             return { exitCode: 0, stdout: `${lines.join("\n")}\n` };
           },

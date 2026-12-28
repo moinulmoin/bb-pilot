@@ -31,6 +31,7 @@ Single coding threads work great for one bug or one PR, but real projects outgro
 
 **With `bb-pilot`:**
 - **One (or more) Pilots per project** — each with its own name (defaults to `Pilot`), optional emoji/icon, and description/mandate.
+- **Several projects per Pilot** — attach any number of bb projects, choose which one new crew threads use by default, and adopt threads from all of them.
 - **Dedicated `Pilots` section in your sidebar** — uses bb's native thread sections (`bb.sdk.threadSections`), sitting cleanly above `Threads` with crew threads nested right underneath. No forced auto-pinning.
 - **Scoped instruction injection (`bb.agents.configure`):**
   - **Pilot threads** receive `_global/PILOT-SKILL.md`, `_global/ROUTING.md`, `<drive>/PILOT.md`, and `<drive>/NOTES.md`.
@@ -84,9 +85,9 @@ bb docs vault-add Pilots ~/Pilots <your-host-id>
 ## Quickstart
 
 ### In the bb UI
-1. Open **Pilots** from bb's navigation rail (or run **`New Pilot`** from the Command Palette).
-2. Click **`+ New Pilot`**.
-3. Pick any project in bb, choose a **Name** (defaults to `Pilot`), optional **Emoji**, **Description**, **Provider / Model**, and click **Create Pilot**.
+1. Click **`+`** on the **`Pilots`** sidebar section, or open **Pilots** from bb's navigation rail and click **`+ New Pilot`** (**`New Pilot`** is also in the Command Palette).
+2. Attach one or more bb projects and mark the default.
+3. Choose a **Name** (defaults to `Pilot`), optional **Emoji**, **Description**, **Provider / Model**, and click **Create Pilot**.
 4. Your Pilot opens immediately inside the **`Pilots`** section above **`Threads`**. Talk to it like a lead engineer: ask it to plan work, spawn crew threads across your preferred models, review diffs, and keep `NOTES.md` updated.
 
 ### From the CLI
@@ -94,6 +95,9 @@ bb docs vault-add Pilots ~/Pilots <your-host-id>
 ```sh
 # Start a new Pilot for a project
 bb pilot start --project my-app --name "Pilot" --icon "🧭" --description "Owns roadmap, PR reviews, and releases"
+
+# Start a Pilot that owns several projects (the first is the default)
+bb pilot start --project my-app --project my-api --name "Platform Pilot"
 
 # Promote an existing thread into a Pilot
 bb pilot promote --thread thr_abc123 --name "Mobile Pilot" --description "Owns the iOS & Android app"
