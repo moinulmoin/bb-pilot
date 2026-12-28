@@ -135,7 +135,7 @@ function PilotModal({ request, onClose }: { request: PilotModalRequest; onClose:
 
   return (
     <ModalStateLoader
-      title={request.kind === "create" ? "Create Pilot" : "Promote to Pilot"}
+      title={request.kind === "create" ? "New Pilot" : "Promote to Pilot"}
       state={state}
       error={error}
       onRetry={() => void refresh()}

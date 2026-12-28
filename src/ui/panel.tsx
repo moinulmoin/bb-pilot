@@ -16,7 +16,7 @@ import type {
   ProjectSummary,
   rpcContract,
 } from "../../server.js";
-import { IconField } from "./icon-picker.js";
+import { PilotIdentityRow } from "./icon-picker.js";
 import {
   CrewContextMenu,
   DANGER_BUTTON,
@@ -30,6 +30,7 @@ import {
   ProjectPill,
   SECONDARY_BUTTON,
   StatusDot,
+  TEXTAREA,
   errorMessage,
   formatDrivePath,
   formatRelativeTime,
@@ -580,7 +581,7 @@ function CrewTaskForm({
           rows={4}
           maxLength={8000}
           placeholder="Describe the outcome you want. The Pilot is told when it finishes."
-          className={INPUT}
+          className={TEXTAREA}
         />
       </Field>
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -589,7 +590,7 @@ function CrewTaskForm({
             aria-label="Project"
             value={projectId}
             onChange={(e) => setProjectId(e.target.value)}
-            className={`${INPUT} h-8 max-w-60`}
+            className={`${INPUT} max-w-60`}
           >
             {pilot.projects.map((project) => (
               <option key={project.id} value={project.id} disabled={!project.available}>
@@ -831,7 +832,7 @@ function DriveTab({ pilot, driveRoot }: { pilot: PilotSummary; driveRoot: string
         disabled={saving}
         spellCheck={false}
         rows={20}
-        className={`${INPUT} mt-3 min-h-64 resize-y p-4 font-mono text-xs leading-relaxed`}
+        className={`${TEXTAREA} mt-3 min-h-64 resize-y p-4 font-mono text-xs leading-relaxed`}
       />
 
       <div className="mt-8 grid gap-6 @lg:grid-cols-2">
@@ -934,17 +935,15 @@ function SettingsTab({
 
   return (
     <div className="max-w-xl">
-      <form onSubmit={(e) => void save(e)} className="space-y-6">
+      <form onSubmit={(e) => void save(e)} className="space-y-5">
         <div className="space-y-2">
-          <Field label="Name">
-            <input
-              type="text"
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-              maxLength={80}
-              className={INPUT}
-            />
-          </Field>
+          <PilotIdentityRow
+            icon={icon}
+            providerId={pilot.providerId}
+            onIconChange={setIcon}
+            name={name}
+            onNameChange={setName}
+          />
           {nameChanged && (
             <label className="flex items-center gap-2 text-sm text-muted-foreground">
               <input
@@ -958,8 +957,6 @@ function SettingsTab({
           )}
         </div>
 
-        <IconField icon={icon} providerId={pilot.providerId} onChange={setIcon} />
-
         <Field label="Mandate">
           <textarea
             value={description}
@@ -967,7 +964,7 @@ function SettingsTab({
             rows={3}
             maxLength={600}
             placeholder="What should this Pilot own and keep moving?"
-            className={INPUT}
+            className={TEXTAREA}
           />
         </Field>
 

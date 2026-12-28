@@ -2,6 +2,13 @@
 
 All notable changes to `bb-pilot` are documented in this file.
 
+## [0.3.2] - 2026-12-28
+
+### Changed
+- **Redesigned New Pilot & Promote modals:** centered 72px avatar button with borderless Name input, compact key-value property rows (Projects, Agent, Model, Reasoning, Permissions), quiet Mandate box, and collapsed More options.
+- **Floating popovers everywhere:** Icon picker (`Icons`, `Emoji`, `Upload`), searchable Projects picker (with checkmarks + multi-project chips), and custom Agent/Model/Permissions selects (with live provider icons) now float cleanly above modals without shifting layout or using raw OS `<select>` boxes.
+- **Cleaner Pilot Settings:** Icon trigger sits inline beside Name, and Projects uses the same floating searchable picker with two-line name + `~/` path rows.
+
 ## [0.3.1] - 2026-12-28
 
 ### Added

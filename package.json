@@ -1,6 +1,6 @@
 {
   "name": "bb-pilot",
-  "version": "0.3.1",
+  "version": "0.3.2",
   "description": "Long-lived project Pilots for bb — coordinate crew threads from a dedicated Pilots section with an external Drive outside git.",
   "license": "MIT",
   "homepage": "https://github.com/moinulmoin/bb-pilot#readme",

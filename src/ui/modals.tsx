@@ -2,20 +2,28 @@ import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from "re
 import { useBbContext, useRpc } from "@get-bb/plugin-sdk/app";
 import { toast } from "sonner";
 import type { LooseThreadSummary, PilotStatePayload, rpcContract } from "../../server.js";
-import { IconField } from "./icon-picker.js";
+import { PilotIdentityHero } from "./icon-picker.js";
 import {
   Dialog,
-  Field,
   FormError,
   GHOST_BUTTON,
-  INPUT,
   Icon,
-  OwnedProjectsPicker,
   PRIMARY_BUTTON,
+  PilotIcon,
+  ProjectsProperty,
+  PropertySelect,
+  QUIET_BUTTON,
   SECONDARY_BUTTON,
   errorMessage,
   type OwnedProjectsValue,
+  type SelectOption,
 } from "./shared.js";
+
+const FORM = "flex min-h-0 flex-col";
+const FORM_BODY = "min-h-0 space-y-3 overflow-y-auto overscroll-contain px-5 pt-1";
+/** Unbordered until focused; its placeholder names it, so each one needs an `aria-label`. */
+const SOFT_FIELD =
+  "block w-full rounded-lg border border-transparent bg-muted/40 px-3 py-2 text-sm text-foreground transition-colors placeholder:text-muted-foreground/60 hover:bg-muted/60 focus-visible:border-border focus-visible:bg-background focus-visible:outline-none";
 
 function FormActions({
   error,
@@ -33,16 +41,16 @@ function FormActions({
   onCancel: () => void;
 }) {
   return (
-    <div className="space-y-3 pt-1">
-      <FormError message={error} />
-      <div className="flex justify-end gap-2">
-        <button type="button" onClick={onCancel} className={SECONDARY_BUTTON}>
-          Cancel
-        </button>
-        <button type="submit" disabled={busy || disabled} className={PRIMARY_BUTTON}>
-          {busy ? busyLabel : submitLabel}
-        </button>
+    <div className="flex shrink-0 items-center justify-end gap-2 px-5 pb-5 pt-4">
+      <div className="min-w-0 flex-1 break-words">
+        <FormError message={error} />
       </div>
+      <button type="button" onClick={onCancel} className={QUIET_BUTTON}>
+        Cancel
+      </button>
+      <button type="submit" disabled={busy || disabled} className={PRIMARY_BUTTON}>
+        {busy ? busyLabel : submitLabel}
+      </button>
     </div>
   );
 }
@@ -75,9 +83,9 @@ export function ModalStateLoader({
           </button>
         </div>
       ) : (
-        <div role="status" aria-label="Loading" className="space-y-4 p-5">
-          {["h-14", "h-14", "h-24"].map((height, index) => (
-            <div key={index} className={`${height} animate-pulse rounded-md bg-muted/60`} />
+        <div role="status" aria-label="Loading" className="space-y-4 px-5 pb-5 pt-1">
+          {["mx-auto size-[72px] rounded-2xl", "h-32 rounded-lg", "h-14 rounded-lg"].map((shape) => (
+            <div key={shape} className={`${shape} animate-pulse bg-muted/60`} />
           ))}
         </div>
       )}
@@ -86,6 +94,12 @@ export function ModalStateLoader({
 }
 
 type PermissionMode = PilotStatePayload["settings"]["defaultPermissionMode"];
+
+const PERMISSION_OPTIONS: ReadonlyArray<SelectOption<PermissionMode>> = [
+  { value: "full", label: "Full access" },
+  { value: "accept-edits", label: "Accept edits" },
+  { value: "auto", label: "Auto" },
+];
 
 export function CreatePilotForm({
   state,
@@ -123,7 +137,7 @@ export function CreatePilotForm({
     settings.defaultPermissionMode,
   );
   const [prompt, setPrompt] = useState("");
-  const [showAdvanced, setShowAdvanced] = useState(false);
+  const [showMore, setShowMore] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -184,127 +198,105 @@ export function CreatePilotForm({
   };
 
   return (
-    <form onSubmit={(e) => void handleSubmit(e)} className="space-y-5 p-5">
-      <Field label="Name">
-        <input
-          type="text"
-          autoFocus
-          data-autofocus
-          value={name}
-          onChange={(e) => setName(e.target.value)}
+    <form onSubmit={(e) => void handleSubmit(e)} className={FORM}>
+      <div className={FORM_BODY}>
+        <PilotIdentityHero
+          icon={icon}
+          providerId={providerId}
+          onIconChange={setIcon}
+          name={name}
+          onNameChange={setName}
           placeholder={suggestedName}
-          maxLength={80}
-          className={INPUT}
         />
-      </Field>
 
-      <IconField icon={icon} providerId={providerId} onChange={setIcon} />
-
-      <Field label="Mandate" hint="Optional">
-        <textarea
-          value={description}
-          onChange={(e) => setDescription(e.target.value)}
-          rows={2}
-          maxLength={600}
-          placeholder="What should this Pilot own and keep moving?"
-          className={INPUT}
-        />
-      </Field>
-
-      <OwnedProjectsPicker projects={projects} value={owned} onChange={setOwned} />
-
-      <Field label="Agent">
-        <select
-          value={providerId}
-          onChange={(e) => setProviderId(e.target.value)}
-          className={INPUT}
-        >
-          {providers.map((p) => (
-            <option key={p.id} value={p.id}>
-              {p.displayName}
-            </option>
-          ))}
-        </select>
-      </Field>
-
-      <Field label="Opening message" hint="Optional">
-        <textarea
-          value={prompt}
-          onChange={(e) => setPrompt(e.target.value)}
-          rows={2}
-          maxLength={8000}
-          placeholder="Leave blank to have the Pilot review its Drive and wait."
-          className={INPUT}
-        />
-      </Field>
-
-      <div>
-        <button
-          type="button"
-          aria-expanded={showAdvanced}
-          onClick={() => setShowAdvanced((v) => !v)}
-          className={`${GHOST_BUTTON} -ml-2`}
-        >
-          <Icon
-            name={showAdvanced ? "ChevronDown" : "ChevronRight"}
-            className="size-3.5"
-            aria-hidden
+        <div>
+          <ProjectsProperty projects={projects} value={owned} onChange={setOwned} />
+          <PropertySelect
+            label="Agent"
+            value={providerId}
+            options={providers.map((p) => ({
+              value: p.id,
+              label: p.displayName,
+              icon: <PilotIcon providerId={p.id} size="sm" />,
+            }))}
+            onChange={setProviderId}
           />
-          Model, permissions and Drive
-        </button>
+          {models.length > 0 && (
+            <PropertySelect
+              label="Model"
+              value={model}
+              options={models.map((m) => ({ value: m.id, label: m.displayName }))}
+              onChange={setModel}
+            />
+          )}
+          {reasoningEfforts.length > 0 && (
+            <PropertySelect
+              label="Reasoning"
+              value={reasoningLevel}
+              options={[
+                { value: "", label: "Default" },
+                ...reasoningEfforts.map((r) => ({
+                  value: r,
+                  label: r.charAt(0).toUpperCase() + r.slice(1),
+                })),
+              ]}
+              onChange={setReasoningLevel}
+            />
+          )}
+          <PropertySelect
+            label="Permissions"
+            value={permissionMode}
+            options={PERMISSION_OPTIONS}
+            onChange={setPermissionMode}
+          />
+        </div>
 
-        {showAdvanced && (
-          <div className="mt-3 grid grid-cols-1 gap-4 sm:grid-cols-2">
-            {models.length > 0 && (
-              <Field label="Model">
-                <select value={model} onChange={(e) => setModel(e.target.value)} className={INPUT}>
-                  {models.map((m) => (
-                    <option key={m.id} value={m.id}>
-                      {m.displayName}
-                    </option>
-                  ))}
-                </select>
-              </Field>
-            )}
-            {reasoningEfforts.length > 0 && (
-              <Field label="Reasoning">
-                <select
-                  value={reasoningLevel}
-                  onChange={(e) => setReasoningLevel(e.target.value)}
-                  className={INPUT}
-                >
-                  <option value="">Default</option>
-                  {reasoningEfforts.map((r) => (
-                    <option key={r} value={r}>
-                      {r}
-                    </option>
-                  ))}
-                </select>
-              </Field>
-            )}
-            <Field label="Permissions">
-              <select
-                value={permissionMode}
-                onChange={(e) => setPermissionMode(e.target.value as PermissionMode)}
-                className={INPUT}
-              >
-                <option value="full">Full access</option>
-                <option value="accept-edits">Accept edits</option>
-                <option value="auto">Auto</option>
-              </select>
-            </Field>
-            <Field label="Drive folder">
+        <div className="space-y-2 border-t border-border/60 pt-3">
+          <textarea
+            aria-label="Mandate"
+            value={description}
+            onChange={(e) => setDescription(e.target.value)}
+            rows={2}
+            maxLength={600}
+            placeholder="Mandate (optional) — what should this Pilot own?"
+            className={SOFT_FIELD}
+          />
+          <button
+            type="button"
+            aria-expanded={showMore}
+            onClick={() => setShowMore(!showMore)}
+            className={`${GHOST_BUTTON} -ml-2`}
+          >
+            <Icon
+              name={showMore ? "ChevronDown" : "ChevronRight"}
+              className="size-3.5"
+              aria-hidden
+            />
+            More options
+          </button>
+          {showMore && (
+            <>
+              <textarea
+                aria-label="Opening message"
+                value={prompt}
+                onChange={(e) => setPrompt(e.target.value)}
+                rows={2}
+                maxLength={8000}
+                placeholder="Opening message — leave blank to have the Pilot review its Drive and wait"
+                className={SOFT_FIELD}
+              />
               <input
                 type="text"
+                aria-label="Drive folder"
                 value={drive}
                 onChange={(e) => setDrive(e.target.value)}
-                placeholder="From project and name"
+                placeholder="Drive folder — named after the project and Pilot"
                 maxLength={64}
-                className={INPUT}
+                className={SOFT_FIELD}
               />
-            </Field>
-          </div>
-        )}
+            </>
+          )}
+        </div>
       </div>
 
       <FormActions
@@ -370,63 +362,52 @@ export function PromoteThreadForm({
   }
 
   return (
-    <form onSubmit={(e) => void handleSubmit(e)} className="space-y-5 p-5">
-      {threads.length > 1 && (
-        <Field label="Thread">
-          <select
-            autoFocus
-            data-autofocus
+    <form onSubmit={(e) => void handleSubmit(e)} className={FORM}>
+      <div className={FORM_BODY}>
+        <PilotIdentityHero
+          icon={icon}
+          providerId={threads.find((t) => t.id === threadId)?.providerId}
+          onIconChange={setIcon}
+          name={name}
+          onNameChange={setName}
+          placeholder="Pilot"
+        />
+        {threads.length > 1 && (
+          <PropertySelect
+            label="Thread"
             value={threadId}
-            onChange={(e) => {
-              setThreadId(e.target.value);
-              setName(threads.find((t) => t.id === e.target.value)?.title || "Pilot");
+            options={threads.map((t) => ({
+              value: t.id,
+              label: t.title || t.id,
+              detail: t.projectName,
+            }))}
+            onChange={(id) => {
+              setThreadId(id);
+              setName(threads.find((t) => t.id === id)?.title || "Pilot");
             }}
-            className={INPUT}
-          >
-            {threads.map((t) => (
-              <option key={t.id} value={t.id}>
-                {t.title || t.id} ({t.projectName})
-              </option>
-            ))}
-          </select>
-        </Field>
-      )}
-      <Field label="Name">
-        <input
-          type="text"
-          autoFocus={threads.length === 1}
-          {...(threads.length === 1 ? { "data-autofocus": true } : {})}
-          value={name}
-          onChange={(e) => setName(e.target.value)}
-          maxLength={80}
-          className={INPUT}
-        />
-      </Field>
-      <IconField
-        icon={icon}
-        providerId={threads.find((t) => t.id === threadId)?.providerId}
-        onChange={setIcon}
-      />
-      <Field label="Mandate" hint="Optional">
-        <textarea
-          value={description}
-          onChange={(e) => setDescription(e.target.value)}
-          rows={2}
-          maxLength={600}
-          placeholder="What should this Pilot own and keep moving?"
-          className={INPUT}
-        />
-      </Field>
-      <Field label="Drive folder" hint="Optional">
-        <input
-          type="text"
-          value={drive}
-          onChange={(e) => setDrive(e.target.value)}
-          placeholder="From project and name"
-          maxLength={64}
-          className={INPUT}
-        />
-      </Field>
+          />
+        )}
+        <div className="space-y-2 border-t border-border/60 pt-3">
+          <textarea
+            aria-label="Mandate"
+            value={description}
+            onChange={(e) => setDescription(e.target.value)}
+            rows={2}
+            maxLength={600}
+            placeholder="Mandate (optional) — what should this Pilot own?"
+            className={SOFT_FIELD}
+          />
+          <input
+            type="text"
+            aria-label="Drive folder"
+            value={drive}
+            onChange={(e) => setDrive(e.target.value)}
+            placeholder="Drive folder (optional) — named after the project and Pilot"
+            maxLength={64}
+            className={SOFT_FIELD}
+          />
+        </div>
+      </div>
       <FormActions
         error={error}
         submitLabel="Promote to Pilot"

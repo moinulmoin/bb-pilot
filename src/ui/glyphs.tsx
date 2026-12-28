@@ -154,16 +154,6 @@ export function findPilotGlyph(name: string): PilotGlyph | undefined {
   return GLYPHS_BY_NAME.get(name);
 }
 
-export function UploadGlyph({ className }: { className: string }) {
-  return (
-    <GlyphSvg className={className}>
-      <path d="M12 3v12" />
-      <path d="m17 8-5-5-5 5" />
-      <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
-    </GlyphSvg>
-  );
-}
-
 export function PilotGlyphArt({ glyph, className }: { glyph: PilotGlyph; className: string }) {
   return glyph.art ? (
     <GlyphSvg className={className}>{glyph.art}</GlyphSvg>
