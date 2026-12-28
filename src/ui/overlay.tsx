@@ -178,9 +178,9 @@ function PilotModal({ request, onClose }: { request: PilotModalRequest; onClose:
             <CreatePilotForm
               state={loaded}
               onClose={onClose}
-              onCreated={(threadId) => {
+              onCreated={(draftId) => {
                 onClose();
-                navigate.toThread(threadId);
+                navigate.toPluginPanel("pilots", { subPath: `draft/${encodeURIComponent(draftId)}` });
               }}
             />
           );

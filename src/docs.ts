@@ -1,4 +1,13 @@
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  rmdirSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 
@@ -168,25 +177,187 @@ export function writeDocsFile(
   return filePath;
 }
 
-function listDirEntries(dirPath: string): string[] {
+export interface SkillEntry {
+  name: string;
+  storage: "dir" | "flat";
+  relPath: string;
+}
+
+function listRecentEntries(dirPath: string): string[] {
   try {
-    return readdirSync(dirPath)
-      .filter((name) => !name.startsWith("."))
-      .sort()
+    const items: Array<{ name: string; mtimeMs: number }> = [];
+    for (const name of readdirSync(dirPath)) {
+      if (name.startsWith(".")) continue;
+      try {
+        const st = statSync(join(dirPath, name));
+        items.push({ name, mtimeMs: st.mtimeMs });
+      } catch {
+        // Ignore broken entries
+      }
+    }
+    return items
+      .sort((a, b) => b.mtimeMs - a.mtimeMs || a.name.localeCompare(b.name))
+      .slice(0, 100)
+      .map((item) => item.name);
+  } catch {
+    return [];
+  }
+}
+
+export function listSkillEntries(docsRoot: string, docsName: string): SkillEntry[] {
+  const paths = resolveDocsPaths(docsRoot, docsName);
+  try {
+    const byName = new Map<string, SkillEntry>();
+    for (const entry of readdirSync(paths.skillsDir)) {
+      if (entry.startsWith(".")) continue;
+      const full = join(paths.skillsDir, entry);
+      try {
+        const st = statSync(full);
+        if (st.isDirectory() && isValidDocsName(entry)) {
+          if (existsSync(join(full, "SKILL.md"))) {
+            byName.set(entry, {
+              name: entry,
+              storage: "dir",
+              relPath: `skills/${entry}/SKILL.md`,
+            });
+          }
+        } else if (st.isFile() && entry.endsWith(".md")) {
+          const slug = entry.slice(0, -3);
+          if (isValidDocsName(slug) && !byName.has(slug)) {
+            byName.set(slug, {
+              name: slug,
+              storage: "flat",
+              relPath: `skills/${slug}.md`,
+            });
+          }
+        }
+      } catch {
+        // Ignore broken entries
+      }
+    }
+    return [...byName.values()]
+      .sort((a, b) => a.name.localeCompare(b.name))
       .slice(0, 100);
   } catch {
     return [];
   }
 }
 
+function resolveExistingSkill(
+  docsRoot: string,
+  docsName: string,
+  slug: string,
+): { filePath: string; entry: SkillEntry } | null {
+  const paths = resolveDocsPaths(docsRoot, docsName);
+  const dirFile = join(paths.skillsDir, slug, "SKILL.md");
+  if (existsSync(dirFile)) {
+    return {
+      filePath: dirFile,
+      entry: { name: slug, storage: "dir", relPath: `skills/${slug}/SKILL.md` },
+    };
+  }
+  const flatFile = join(paths.skillsDir, `${slug}.md`);
+  if (existsSync(flatFile)) {
+    return {
+      filePath: flatFile,
+      entry: { name: slug, storage: "flat", relPath: `skills/${slug}.md` },
+    };
+  }
+  return null;
+}
+
+export function readSkillFile(
+  docsRoot: string,
+  docsName: string,
+  rawSkillName: string,
+): { name: string; relPath: string; content: string } {
+  const slug = sanitizeDocsName(rawSkillName);
+  const existing = resolveExistingSkill(docsRoot, docsName, slug);
+  if (!existing) {
+    return { name: slug, relPath: `skills/${slug}/SKILL.md`, content: "" };
+  }
+  try {
+    return {
+      name: existing.entry.name,
+      relPath: existing.entry.relPath,
+      content: readFileSync(existing.filePath, "utf8"),
+    };
+  } catch {
+    return { name: existing.entry.name, relPath: existing.entry.relPath, content: "" };
+  }
+}
+
+export function createSkillFile(
+  docsRoot: string,
+  docsName: string,
+  rawSkillName: string,
+  content: string,
+): { name: string; relPath: string; savedPath: string } {
+  if (Buffer.byteLength(content, "utf8") > MAX_WRITE_BYTES) {
+    throw new Error(`Skill ${rawSkillName} exceeds maximum size of ${MAX_WRITE_BYTES} bytes.`);
+  }
+  const slug = sanitizeDocsName(rawSkillName);
+  if (resolveExistingSkill(docsRoot, docsName, slug)) {
+    throw new Error(`Skill "${slug}" already exists.`);
+  }
+  const paths = resolveDocsPaths(docsRoot, docsName);
+  const skillDir = join(paths.skillsDir, slug);
+  mkdirSync(skillDir, { recursive: true });
+  const savedPath = join(skillDir, "SKILL.md");
+  writeFileSync(savedPath, content, { encoding: "utf8", flag: "wx" });
+  return { name: slug, relPath: `skills/${slug}/SKILL.md`, savedPath };
+}
+
+export function writeSkillFile(
+  docsRoot: string,
+  docsName: string,
+  rawSkillName: string,
+  content: string,
+): { name: string; relPath: string; savedPath: string } {
+  if (Buffer.byteLength(content, "utf8") > MAX_WRITE_BYTES) {
+    throw new Error(`Skill ${rawSkillName} exceeds maximum size of ${MAX_WRITE_BYTES} bytes.`);
+  }
+  const slug = sanitizeDocsName(rawSkillName);
+  const existing = resolveExistingSkill(docsRoot, docsName, slug);
+  if (existing) {
+    writeFileSync(existing.filePath, content, "utf8");
+    return { name: slug, relPath: existing.entry.relPath, savedPath: existing.filePath };
+  }
+  const paths = resolveDocsPaths(docsRoot, docsName);
+  const skillDir = join(paths.skillsDir, slug);
+  mkdirSync(skillDir, { recursive: true });
+  const savedPath = join(skillDir, "SKILL.md");
+  writeFileSync(savedPath, content, "utf8");
+  return { name: slug, relPath: `skills/${slug}/SKILL.md`, savedPath };
+}
+
+export function deleteSkillFile(docsRoot: string, docsName: string, rawSkillName: string): boolean {
+  const slug = sanitizeDocsName(rawSkillName);
+  const existing = resolveExistingSkill(docsRoot, docsName, slug);
+  if (!existing) return false;
+  rmSync(existing.filePath, { force: true });
+  if (existing.entry.storage === "dir") {
+    const paths = resolveDocsPaths(docsRoot, docsName);
+    try {
+      // Remove the skill directory only if it is now completely empty.
+      rmdirSync(join(paths.skillsDir, slug));
+    } catch {
+      // Leave directory intact if other files exist inside it.
+    }
+  }
+  return true;
+}
+
 export function listDocsArtifacts(
   docsRoot: string,
   docsName: string,
-): { reports: string[]; skills: string[] } {
+): { reports: string[]; skills: string[]; skillEntries: SkillEntry[] } {
   const paths = resolveDocsPaths(docsRoot, docsName);
+  const skillEntries = listSkillEntries(docsRoot, docsName);
   return {
-    reports: listDirEntries(paths.reportsDir),
-    skills: listDirEntries(paths.skillsDir),
+    reports: listRecentEntries(paths.reportsDir),
+    skills: skillEntries.map((entry) => entry.name),
+    skillEntries,
   };
 }
 
@@ -206,6 +377,44 @@ export interface OwnedProjectRow {
   name: string;
   path: string | null;
   isDefault: boolean;
+}
+
+export interface CrewDigestRow {
+  id: string;
+  title: string;
+  status: string;
+  projectName: string;
+  needsAttention: boolean;
+  attentionLabel?: string | null;
+}
+
+function buildCrewDigestSection(
+  crew: readonly CrewDigestRow[],
+  reports: readonly string[],
+): string | null {
+  if (crew.length === 0 && reports.length === 0) return null;
+  const lines: string[] = [];
+  if (crew.length > 0) {
+    lines.push("## Live Crew Threads", "", "| Thread | Project | Status |", "| --- | --- | --- |");
+    for (const c of crew.slice(0, 20)) {
+      const state = c.needsAttention
+        ? `${c.status} (needs user: ${c.attentionLabel || "blocked"})`
+        : c.status;
+      lines.push(
+        `| ${tableCell(c.title || c.id)} (${tableCell(c.id)}) | ${tableCell(c.projectName)} | ${tableCell(state)} |`,
+      );
+    }
+  }
+  if (reports.length > 0) {
+    if (lines.length > 0) lines.push("");
+    lines.push(
+      `Recent crew reports in \`reports/\` (newest first): ${reports
+        .slice(0, 10)
+        .map((r) => `\`${r}\``)
+        .join(", ")}.`,
+    );
+  }
+  return lines.join("\n");
 }
 
 function tableCell(value: string): string {
@@ -235,6 +444,7 @@ export function buildPilotInstructions(opts: {
   pilotDescription?: string;
   projects?: readonly OwnedProjectRow[];
   docsVaultName?: string;
+  crew?: readonly CrewDigestRow[];
 }): string {
   const paths = resolveDocsPaths(opts.docsRoot, opts.docsName);
   const vaultLine = opts.docsVaultName
@@ -246,19 +456,23 @@ export function buildPilotInstructions(opts: {
     `Role: Pilot${opts.pilotName ? ` (${opts.pilotName})` : ""} · docs folder ${JSON.stringify(opts.docsName)}.`,
   ];
   if (opts.pilotDescription?.trim()) {
-    headerLines.push(`Mandate: ${opts.pilotDescription.trim()}`);
+    headerLines.push(`Description: ${opts.pilotDescription.trim()}`);
   }
   const projects = opts.projects ?? [];
   const spawnProject = projects.find((p) => p.isDefault)?.id ?? "$BB_PROJECT_ID";
   headerLines.push(
     `Pilot Docs (outside git): ${JSON.stringify(paths.docsDir)}`,
     vaultLine,
-    `Files: PILOT.md (Pilot-only rules), CREW.md (rules injected into child crew threads), NOTES.md (living plan), reports/ (worker reports), skills/ (procedures).`,
-    `Use native bb tools: \`bb thread spawn --project ${JSON.stringify(spawnProject)} --parent-self --parent-notifications auto ...\` to delegate work to crew threads that wake you automatically when done or blocked; \`bb thread tell\` / \`wait\` / \`output\` to coordinate; \`bb docs\` for Pilot Docs; \`bb tasks\` for tracked issues; \`bb memory\` for durable cross-thread memory.`,
+    `Files: PILOT.md (Pilot-only rules), CREW.md (rules read by every crew thread), NOTES.md (your living plan & state), reports/ (crew reports), skills/<name>/SKILL.md (reusable procedures).`,
+    `Self-maintenance: when the user first defines what you own (or refines your role), capture standing Pilot rules in PILOT.md, crew-wide rules in CREW.md, keep your plan current in NOTES.md, and update your one-line summary with \`bb pilot update --description "..."\`.`,
+    `Stay thin: delegate coding, research, and tests to crew threads via \`bb thread spawn --project ${JSON.stringify(spawnProject)} --parent-self --parent-notifications auto ...\` so they wake you when done or blocked. Ask crew threads to save long findings in \`reports/\` and use \`bb thread tell\` / \`wait\` / \`output\`, \`bb tasks\`, and \`bb memory\` as needed.`,
   );
 
   const sections: string[] = [headerLines.join("\n")];
   if (projects.length > 0) sections.push(buildOwnedProjectsSection(projects));
+  const artifacts = listDocsArtifacts(opts.docsRoot, opts.docsName);
+  const crewDigest = buildCrewDigestSection(opts.crew ?? [], artifacts.reports);
+  if (crewDigest) sections.push(crewDigest);
   let remaining =
     MAX_TOTAL_PILOT_CHARS - sections.reduce((total, section) => total + section.length + 2, 0);
 

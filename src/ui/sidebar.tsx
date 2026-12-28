@@ -30,10 +30,11 @@ export function PilotsSidebar({ subPath }: PluginNavPanelProps) {
   const navigate = useBbNavigate();
   const { state, error, refresh } = usePilotState();
   const [query, setQuery] = useState("");
-  const { pilotId: activeId } = parsePilotPath(subPath);
+  const { pilotId: activeId, draftId: activeDraftId } = parsePilotPath(subPath);
 
   const pilots = useMemo(() => sortPilots(state?.pilots ?? []), [state]);
-  const showSearch = pilots.length >= SEARCH_THRESHOLD;
+  const drafts = state?.drafts ?? [];
+  const showSearch = pilots.length + drafts.length >= SEARCH_THRESHOLD;
   const q = showSearch ? query.trim().toLowerCase() : "";
   const visible = q
     ? pilots.filter((p) =>
@@ -42,6 +43,13 @@ export function PilotsSidebar({ subPath }: PluginNavPanelProps) {
         ),
       )
     : pilots;
+  const visibleDrafts = q
+    ? drafts.filter((d) =>
+        [d.name, d.description, ...d.projects.map((project) => project.name)].some((text) =>
+          text.toLowerCase().includes(q),
+        ),
+      )
+    : drafts;
 
   return (
     <div className="mt-1 flex flex-col gap-3 text-sidebar-foreground">
@@ -89,15 +97,48 @@ export function PilotsSidebar({ subPath }: PluginNavPanelProps) {
             </button>
           </div>
         )}
-        {state && pilots.length === 0 && (
+        {state && pilots.length === 0 && drafts.length === 0 && (
           <p className="px-2 text-sm text-muted-foreground">Pilots you create appear here.</p>
         )}
-        {q && visible.length === 0 && (
+        {q && visible.length === 0 && visibleDrafts.length === 0 && (
           <p className="px-2 text-sm text-muted-foreground">No Pilots match “{query.trim()}”.</p>
         )}
         <ul className="space-y-0.5">
+          {visibleDrafts.map((draft) => {
+            const active = draft.draftId === activeDraftId;
+            return (
+              <li key={draft.draftId}>
+                <button
+                  type="button"
+                  aria-current={active ? "page" : undefined}
+                  onClick={() =>
+                    navigate.toPluginPanel("pilots", {
+                      subPath: `draft/${encodeURIComponent(draft.draftId)}`,
+                    })
+                  }
+                  className={`flex w-full items-center gap-2.5 rounded-md px-2 py-1.5 text-left transition-colors hover:bg-sidebar-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sidebar-ring ${
+                    active ? "bg-sidebar-accent" : ""
+                  }`}
+                >
+                  <PilotIcon providerId={draft.providerId} icon={draft.icon} size="md" />
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate text-sm">{draft.name}</span>
+                    <span className="block truncate text-xs text-muted-foreground">
+                      {draft.projectName ?? "Ready to start"}
+                    </span>
+                  </span>
+                  <span className="shrink-0 rounded bg-muted px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
+                    New
+                  </span>
+                </button>
+              </li>
+            );
+          })}
           {visible.map((pilot) => {
             const active = pilot.threadId === activeId;
+            const needsCount =
+              (pilot.needsAttention ? 1 : 0) +
+              pilot.crew.filter((c) => c.needsAttention).length;
             return (
               <li key={pilot.threadId}>
                 <button
@@ -115,7 +156,16 @@ export function PilotsSidebar({ subPath }: PluginNavPanelProps) {
                       {subtitle(pilot)}
                     </span>
                   </span>
-                  {pilot.status !== "idle" && <StatusDot status={pilot.status} />}
+                  {needsCount > 0 ? (
+                    <span
+                      title={`${needsCount} waiting on you`}
+                      className="inline-flex h-4 min-w-4 shrink-0 items-center justify-center rounded-full bg-amber-500/20 px-1 text-[10px] font-semibold text-amber-600 dark:text-amber-400"
+                    >
+                      {needsCount}
+                    </span>
+                  ) : (
+                    pilot.status !== "idle" && <StatusDot status={pilot.status} />
+                  )}
                 </button>
               </li>
             );

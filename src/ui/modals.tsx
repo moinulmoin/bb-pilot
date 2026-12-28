@@ -108,7 +108,7 @@ export function CreatePilotForm({
 }: {
   state: PilotStatePayload;
   onClose: () => void;
-  onCreated: (threadId: string) => void;
+  onCreated: (draftId: string) => void;
 }) {
   const rpc = useRpc<typeof rpcContract>();
   const { projectId: currentProjectId } = useBbContext();
@@ -125,7 +125,6 @@ export function CreatePilotForm({
   });
   const [name, setName] = useState("");
   const [icon, setIcon] = useState("");
-  const [description, setDescription] = useState("");
   const [docs, setDocs] = useState("");
   const [providerId, setProviderId] = useState(settings.defaultProvider || providers[0]?.id || "");
   const [models, setModels] = useState<
@@ -136,7 +135,6 @@ export function CreatePilotForm({
   const [permissionMode, setPermissionMode] = useState<PermissionMode>(
     settings.defaultPermissionMode,
   );
-  const [prompt, setPrompt] = useState("");
   const [showMore, setShowMore] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -176,21 +174,18 @@ export function CreatePilotForm({
     setSubmitting(true);
     setError(null);
     try {
-      const res = await rpc.call("createPilot", {
+      const res = await rpc.call("createDraftPilot", {
         projectIds: owned.projectIds,
         defaultProjectId,
         name: name.trim() || suggestedName,
         icon: icon.trim(),
-        description: description.trim(),
         permissionMode,
         ...(docs.trim() ? { docs: docs.trim() } : {}),
         ...(providerId ? { providerId } : {}),
         ...(model ? { model } : {}),
         ...(reasoningLevel ? { reasoningLevel } : {}),
-        ...(prompt.trim() ? { prompt: prompt.trim() } : {}),
       });
-      toast.success(`Created ${res.name}`);
-      onCreated(res.threadId);
+      onCreated(res.draftId);
     } catch (err) {
       setError(errorMessage(err, "Could not create the Pilot."));
       setSubmitting(false);
@@ -252,15 +247,10 @@ export function CreatePilotForm({
         </div>
 
         <div className="space-y-2 border-t border-border/60 pt-3">
-          <textarea
-            aria-label="Mandate"
-            value={description}
-            onChange={(e) => setDescription(e.target.value)}
-            rows={2}
-            maxLength={600}
-            placeholder="Mandate (optional) — what should this Pilot own?"
-            className={SOFT_FIELD}
-          />
+          <p className="text-xs text-muted-foreground">
+            Opens an empty Pilot room — tell it what it owns in your first message and it will save
+            its own rules and plan to Pilot Docs.
+          </p>
           <button
             type="button"
             aria-expanded={showMore}
@@ -275,26 +265,15 @@ export function CreatePilotForm({
             More options
           </button>
           {showMore && (
-            <>
-              <textarea
-                aria-label="First message"
-                value={prompt}
-                onChange={(e) => setPrompt(e.target.value)}
-                rows={2}
-                maxLength={8000}
-                placeholder="First message (optional) — leave blank to open ready"
-                className={SOFT_FIELD}
-              />
-              <input
-                type="text"
-                aria-label="Docs folder"
-                value={docs}
-                onChange={(e) => setDocs(e.target.value)}
-                placeholder="Docs folder — named after the project and Pilot"
-                maxLength={64}
-                className={SOFT_FIELD}
-              />
-            </>
+            <input
+              type="text"
+              aria-label="Docs folder"
+              value={docs}
+              onChange={(e) => setDocs(e.target.value)}
+              placeholder="Docs folder — auto-named after the project and Pilot"
+              maxLength={64}
+              className={SOFT_FIELD}
+            />
           )}
         </div>
       </div>

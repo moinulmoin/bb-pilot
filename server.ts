@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync } from "node:fs";
 import { readdir, realpath, stat } from "node:fs/promises";
 import { homedir } from "node:os";
@@ -16,22 +17,28 @@ import {
   DOCS_EDITABLE_FILES,
   buildCrewInstructions,
   buildPilotInstructions,
+  createSkillFile,
+  deleteSkillFile,
   ensureDocsScaffold,
   expandHome,
   isValidDocsName,
   listDocsArtifacts,
   readDocsFile,
+  readSkillFile,
   resolveDocsPaths,
   sanitizeDocsName,
   writeDocsFile,
+  writeSkillFile,
+  type CrewDigestRow,
   type OwnedProjectRow,
 } from "./src/docs.js";
+import { PILOT_ICON_MAX_CHARS, parsePilotIcon } from "./src/icon.js";
 
 const execFileAsync = promisify(execFile);
 const DOCS_VAULT_CACHE_TTL_MS = 30_000;
-import { PILOT_ICON_MAX_CHARS, parsePilotIcon } from "./src/icon.js";
 
 const PILOT_INDEX_KV_KEY = "pilot-threads-v1";
+const PILOT_DRAFTS_KV_KEY = "pilot-drafts-v1";
 /** Uploaded images get a key each: a kv value caps at 256 KB, too small for an index holding them. */
 const PILOT_ICON_KV_PREFIX = "pilot-icon-v1:";
 const MAX_OWNED_PROJECTS = 50;
@@ -54,9 +61,29 @@ interface PilotRecord extends OwnedProjects {
   icon: string;
   description: string;
   createdAt: number;
+  previousSessionIds?: string[];
+}
+
+interface DraftPilotRecord extends OwnedProjects {
+  draftId: string;
+  docs: string;
+  name: string;
+  icon: string;
+  description: string;
+  providerId: string;
+  model: string;
+  reasoningLevel: string;
+  permissionMode: "full" | "accept-edits" | "auto";
+  environment: string;
+  sectionName: string;
+  noSection: boolean;
+  pin: boolean;
+  noPin: boolean;
+  createdAt: number;
 }
 
 type PilotIndex = Record<string, PilotRecord>;
+type DraftPilotIndex = Record<string, DraftPilotRecord>;
 
 const INVALID_ICON_MESSAGE =
   "Icon must be an emoji (up to 16 characters), icon:<name>, or a PNG, JPEG or WebP data URL up to 128 KB.";
@@ -174,6 +201,9 @@ const crewThreadSummarySchema = z.object({
   projectId: z.string(),
   projectName: z.string(),
   updatedAt: z.number(),
+  hasPendingInteraction: z.boolean(),
+  needsAttention: z.boolean(),
+  attentionLabel: z.string().nullable(),
 });
 
 const ownedProjectSchema = z.object({
@@ -192,6 +222,9 @@ const pilotSummarySchema = z.object({
   description: z.string(),
   title: z.string().nullable(),
   status: z.string(),
+  hasPendingInteraction: z.boolean(),
+  needsAttention: z.boolean(),
+  attentionLabel: z.string().nullable(),
   projectId: z.string().nullable(),
   projectName: z.string().nullable(),
   projectIds: z.array(z.string()),
@@ -205,8 +238,38 @@ const pilotSummarySchema = z.object({
   docsDir: z.string(),
   createdAt: z.number(),
   updatedAt: z.number(),
+  previousSessionIds: z.array(z.string()),
   crew: z.array(crewThreadSummarySchema),
 });
+
+const draftPilotSummarySchema = z.object({
+  draftId: z.string(),
+  name: z.string(),
+  icon: z.string(),
+  description: z.string(),
+  projectId: z.string().nullable(),
+  projectName: z.string().nullable(),
+  projectIds: z.array(z.string()),
+  defaultProjectId: z.string().nullable(),
+  projects: z.array(ownedProjectSchema),
+  providerId: z.string(),
+  model: z.string(),
+  reasoningLevel: z.string(),
+  permissionMode: z.enum(["full", "accept-edits", "auto"]),
+  defaultEnvironment: z.record(z.string(), z.unknown()).nullable(),
+  docs: z.string(),
+  docsDir: z.string(),
+  createdAt: z.number(),
+});
+
+const contextUsageSchema = z
+  .object({
+    usedTokens: z.number(),
+    modelContextWindow: z.number(),
+    percent: z.number(),
+    estimated: z.boolean(),
+  })
+  .nullable();
 
 const projectSummarySchema = z.object({
   id: z.string(),
@@ -245,6 +308,7 @@ const docsVaultStatusSchema = z.object({
 
 const getStateOutputSchema = z.object({
   pilots: z.array(pilotSummarySchema),
+  drafts: z.array(draftPilotSummarySchema),
   projects: z.array(projectSummarySchema),
   providers: z.array(providerSummarySchema),
   looseThreads: z.array(looseThreadSummarySchema),
@@ -269,6 +333,8 @@ const getStateOutputSchema = z.object({
 });
 
 export type PilotSummary = z.infer<typeof pilotSummarySchema>;
+export type DraftPilotSummary = z.infer<typeof draftPilotSummarySchema>;
+export type ContextUsageSummary = z.infer<typeof contextUsageSchema>;
 export type ProjectSummary = z.infer<typeof projectSummarySchema>;
 export type ProviderSummary = z.infer<typeof providerSummarySchema>;
 export type LooseThreadSummary = z.infer<typeof looseThreadSummarySchema>;
@@ -279,6 +345,7 @@ const threadContextOutputSchema = z.discriminatedUnion("kind", [
     pilot: pilotSummarySchema,
     docsRoot: z.string(),
     docsVault: docsVaultStatusSchema,
+    contextUsage: contextUsageSchema,
   }),
   z.object({
     kind: z.literal("crew"),
@@ -526,6 +593,13 @@ export const rpcContract = defineRpcContract({
       }),
       reports: z.array(z.string()),
       skills: z.array(z.string()),
+      skillEntries: z.array(
+        z.object({
+          name: z.string(),
+          storage: z.enum(["dir", "flat"]),
+          relPath: z.string(),
+        }),
+      ),
     }),
   },
   saveDocsFile: {
@@ -544,6 +618,126 @@ export const rpcContract = defineRpcContract({
   connectDocsVault: {
     input: z.null(),
     output: docsVaultStatusSchema,
+  },
+  createDraftPilot: {
+    input: z
+      .object({
+        projectIds: z.array(z.string().min(1)).min(1).max(MAX_OWNED_PROJECTS),
+        defaultProjectId: z.string().min(1).nullable().optional(),
+        name: z.string().max(80).optional(),
+        icon: pilotIconSchema.optional(),
+        description: z.string().max(600).optional(),
+        docs: z.string().max(64).optional(),
+        providerId: z.string().optional(),
+        model: z.string().optional(),
+        reasoningLevel: z.string().optional(),
+        permissionMode: z.enum(["full", "accept-edits", "auto"]).optional(),
+        environment: z.string().optional(),
+        sectionName: z.string().optional(),
+        noSection: z.boolean().optional(),
+        pin: z.boolean().optional(),
+        noPin: z.boolean().optional(),
+      })
+      .strict(),
+    output: draftPilotSummarySchema,
+  },
+  startDraftPilot: {
+    input: z
+      .object({
+        draftId: z.string().min(1),
+        projectId: z.string().min(1).optional(),
+        providerId: z.string().optional(),
+        model: z.string().optional(),
+        reasoningLevel: z.string().optional(),
+        permissionMode: z.enum(["full", "accept-edits", "auto"]).optional(),
+        composerInput: z.array(z.unknown()).min(1),
+        composerEnvironment: z.record(z.string(), z.unknown()).optional(),
+        executionInputSources: z.record(z.string(), z.unknown()).optional(),
+        serviceTier: z.string().optional(),
+        sessionOptions: z.record(z.string(), z.unknown()).optional(),
+        sendAt: z.number().optional(),
+        pluginSubmission: z
+          .object({
+            pluginId: z.string(),
+            data: z.unknown(),
+          })
+          .optional(),
+      })
+      .strict(),
+    output: z.object({
+      threadId: z.string(),
+      name: z.string(),
+      docs: z.string(),
+    }),
+  },
+  deleteDraftPilot: {
+    input: z.object({ draftId: z.string().min(1) }).strict(),
+    output: z.object({ deleted: z.boolean() }),
+  },
+  rolloverPilot: {
+    input: z
+      .object({
+        threadId: z.string().min(1),
+        handoffNote: z.string().max(2000).optional(),
+      })
+      .strict(),
+    output: z.object({
+      oldThreadId: z.string(),
+      newThreadId: z.string(),
+      reparentedCrewCount: z.number(),
+    }),
+  },
+  getSkillFile: {
+    input: z
+      .object({
+        threadId: z.string().min(1),
+        name: z.string().min(1).max(64),
+      })
+      .strict(),
+    output: z.object({
+      name: z.string(),
+      relPath: z.string(),
+      content: z.string(),
+    }),
+  },
+  createSkillFile: {
+    input: z
+      .object({
+        threadId: z.string().min(1),
+        name: z.string().min(1).max(64),
+        content: z.string(),
+      })
+      .strict(),
+    output: z.object({
+      name: z.string(),
+      relPath: z.string(),
+      savedPath: z.string(),
+    }),
+  },
+  saveSkillFile: {
+    input: z
+      .object({
+        threadId: z.string().min(1),
+        name: z.string().min(1).max(64),
+        content: z.string(),
+      })
+      .strict(),
+    output: z.object({
+      name: z.string(),
+      relPath: z.string(),
+      savedPath: z.string(),
+    }),
+  },
+  deleteSkillFile: {
+    input: z
+      .object({
+        threadId: z.string().min(1),
+        name: z.string().min(1).max(64),
+      })
+      .strict(),
+    output: z.object({
+      deleted: z.boolean(),
+    }),
   },
 });
 
@@ -713,6 +907,16 @@ export default async function plugin(bb: BbPluginApi) {
   }
 
   const pilotIndex = new Map<string, PilotRecord>();
+  const draftIndex = new Map<string, DraftPilotRecord>();
+  // Cached crew digest per Pilot so synchronous bb.agents.configure can include live crew state.
+  const crewDigestCache = new Map<string, CrewDigestRow[]>();
+  // Pre-seeded digest keyed by docs slug during rollover so the brand-new session gets live crew immediately.
+  const pendingRolloverDigestByDocs = new Map<string, CrewDigestRow[]>();
+  // Concurrency guards for draft start/delete and Pilot rollover.
+  const draftsInFlight = new Set<string>();
+  const rolloversInFlight = new Set<string>();
+  // Tracks Pilot/crew thread IDs that currently have a pending interaction so resolution clears Needs You live.
+  const pendingInteractionThreads = new Set<string>();
 
   async function persistPilotIndex(): Promise<void> {
     const snapshot: PilotIndex = {};
@@ -722,33 +926,83 @@ export default async function plugin(bb: BbPluginApi) {
     await bb.storage.kv.set(PILOT_INDEX_KV_KEY, snapshot);
   }
 
+  async function persistDraftIndex(): Promise<void> {
+    const snapshot: DraftPilotIndex = {};
+    for (const [draftId, record] of draftIndex) {
+      snapshot[draftId] = { ...record, icon: compactIcon(record.icon) };
+    }
+    await bb.storage.kv.set(PILOT_DRAFTS_KV_KEY, snapshot);
+  }
+
   async function loadPilotIndex(): Promise<void> {
     const saved = await bb.storage.kv.get<
       Record<string, Partial<PilotRecord> & { drive?: unknown }>
     >(PILOT_INDEX_KV_KEY);
-    if (!saved || typeof saved !== "object") return;
     let migrated = false;
-    for (const [threadId, rec] of Object.entries(saved)) {
-      const folder = isValidDocsName(rec?.docs)
-        ? rec.docs
-        : isValidDocsName(rec?.drive)
-          ? rec.drive
-          : null;
-      if (rec && folder) {
-        migrated ||= !Array.isArray(rec.projectIds) || !isValidDocsName(rec.docs);
-        pilotIndex.set(threadId, {
-          docs: folder,
+    if (saved && typeof saved === "object") {
+      for (const [threadId, rec] of Object.entries(saved)) {
+        const folder = isValidDocsName(rec?.docs)
+          ? rec.docs
+          : isValidDocsName(rec?.drive)
+            ? rec.drive
+            : null;
+        if (rec && folder) {
+          migrated ||= !Array.isArray(rec.projectIds) || !isValidDocsName(rec.docs);
+          pilotIndex.set(threadId, {
+            docs: folder,
+            ...normalizeOwnedProjects(rec),
+            name: typeof rec.name === "string" && rec.name.trim() ? rec.name.trim() : "Pilot",
+            icon: sanitizePilotIcon(rec.icon),
+            description: typeof rec.description === "string" ? rec.description.trim() : "",
+            createdAt: typeof rec.createdAt === "number" ? rec.createdAt : Date.now(),
+            previousSessionIds: Array.isArray(rec.previousSessionIds)
+              ? rec.previousSessionIds.filter((id): id is string => typeof id === "string")
+              : [],
+          });
+        }
+      }
+    }
+
+    const savedDrafts = await bb.storage.kv.get<Record<string, Partial<DraftPilotRecord>>>(
+      PILOT_DRAFTS_KV_KEY,
+    );
+    if (savedDrafts && typeof savedDrafts === "object") {
+      for (const [draftId, rec] of Object.entries(savedDrafts)) {
+        if (!rec || !isValidDocsName(rec.docs)) continue;
+        const perm =
+          rec.permissionMode === "accept-edits" || rec.permissionMode === "auto"
+            ? rec.permissionMode
+            : "full";
+        draftIndex.set(draftId, {
+          draftId,
+          docs: rec.docs,
           ...normalizeOwnedProjects(rec),
           name: typeof rec.name === "string" && rec.name.trim() ? rec.name.trim() : "Pilot",
           icon: sanitizePilotIcon(rec.icon),
           description: typeof rec.description === "string" ? rec.description.trim() : "",
+          providerId: typeof rec.providerId === "string" ? rec.providerId : "",
+          model: typeof rec.model === "string" ? rec.model : "",
+          reasoningLevel: typeof rec.reasoningLevel === "string" ? rec.reasoningLevel : "",
+          permissionMode: perm,
+          environment: typeof rec.environment === "string" ? rec.environment : "",
+          sectionName: typeof rec.sectionName === "string" ? rec.sectionName : "",
+          noSection: Boolean(rec.noSection),
+          pin: Boolean(rec.pin),
+          noPin: Boolean(rec.noPin),
           createdAt: typeof rec.createdAt === "number" ? rec.createdAt : Date.now(),
         });
       }
     }
+
     for (const key of await bb.storage.kv.list(PILOT_ICON_KV_PREFIX)) {
-      const record = pilotIndex.get(key.slice(PILOT_ICON_KV_PREFIX.length));
-      if (record && !record.icon) record.icon = sanitizePilotIcon(await bb.storage.kv.get(key));
+      const suffix = key.slice(PILOT_ICON_KV_PREFIX.length);
+      if (suffix.startsWith("draft:")) {
+        const draft = draftIndex.get(suffix.slice("draft:".length));
+        if (draft && !draft.icon) draft.icon = sanitizePilotIcon(await bb.storage.kv.get(key));
+      } else {
+        const record = pilotIndex.get(suffix);
+        if (record && !record.icon) record.icon = sanitizePilotIcon(await bb.storage.kv.get(key));
+      }
     }
     if (migrated) await persistPilotIndex();
   }
@@ -767,9 +1021,31 @@ export default async function plugin(bb: BbPluginApi) {
 
   async function deletePilotRecord(threadId: string): Promise<boolean> {
     const existed = pilotIndex.delete(threadId);
+    crewDigestCache.delete(threadId);
     if (existed) {
       await persistPilotIndex();
       await bb.storage.kv.delete(`${PILOT_ICON_KV_PREFIX}${threadId}`);
+    }
+    return existed;
+  }
+
+  async function saveDraftRecord(draftId: string, record: DraftPilotRecord): Promise<void> {
+    const iconKey = `${PILOT_ICON_KV_PREFIX}draft:${draftId}`;
+    const previous = draftIndex.get(draftId);
+    if (isImageIcon(record.icon)) {
+      if (record.icon !== previous?.icon) await bb.storage.kv.set(iconKey, record.icon);
+    } else if (!previous || isImageIcon(previous.icon)) {
+      await bb.storage.kv.delete(iconKey);
+    }
+    draftIndex.set(draftId, record);
+    await persistDraftIndex();
+  }
+
+  async function deleteDraftRecord(draftId: string): Promise<boolean> {
+    const existed = draftIndex.delete(draftId);
+    if (existed) {
+      await persistDraftIndex();
+      await bb.storage.kv.delete(`${PILOT_ICON_KV_PREFIX}draft:${draftId}`);
     }
     return existed;
   }
@@ -921,6 +1197,42 @@ export default async function plugin(bb: BbPluginApi) {
   bb.events.on("thread.failed", ({ thread }) => notifyIfRelevant(thread, "failed"));
   bb.events.on("thread.archived", ({ thread }) => notifyIfRelevant(thread, "archived"));
   bb.events.on("thread.unarchived", ({ thread }) => notifyIfRelevant(thread, "unarchived"));
+  bb.events.on("interaction.pending", ({ thread }) => {
+    if (
+      pilotIndex.has(thread.id) ||
+      (thread.parentThreadId && pilotIndex.has(thread.parentThreadId))
+    ) {
+      pendingInteractionThreads.add(thread.id);
+      notifyIfRelevant(thread, "interaction");
+    }
+  });
+  bb.events.on("experimental_thread.events", ({ thread }) => {
+    // When a thread that had a pending interaction emits its next event (e.g., resolved & resumed),
+    // notify subscribers so "Needs you" clears immediately without polling on every streaming delta.
+    if (pendingInteractionThreads.has(thread.id)) {
+      pendingInteractionThreads.delete(thread.id);
+      notifyIfRelevant(thread, "interaction-updated");
+    }
+  });
+  bb.events.on("turn.failed", ({ threadId }) => {
+    if (pilotIndex.has(threadId)) {
+      bb.realtime.publish("pilots:changed", { reason: "turn-failed", threadId });
+      return;
+    }
+    for (const crew of crewDigestCache.values()) {
+      if (crew.some((c) => c.id === threadId)) {
+        bb.realtime.publish("pilots:changed", { reason: "turn-failed", threadId });
+        return;
+      }
+    }
+  });
+  bb.events.on("experimental_thread.parentChanged", ({ thread, previousParentThreadId }) => {
+    if (previousParentThreadId && pilotIndex.has(previousParentThreadId)) {
+      bb.realtime.publish("pilots:changed", { reason: "parent-changed", threadId: thread.id });
+      return;
+    }
+    notifyIfRelevant(thread, "parent-changed");
+  });
   bb.events.on("thread.created", async ({ thread }) => {
     if (pilotIndex.has(thread.id) || (thread.parentThreadId && pilotIndex.has(thread.parentThreadId))) {
       bb.realtime.publish("pilots:changed", { reason: "created", threadId: thread.id });
@@ -984,6 +1296,12 @@ export default async function plugin(bb: BbPluginApi) {
           createdAt: Date.now(),
         });
       }
+      const rolloverCrew = pendingRolloverDigestByDocs.get(metaDocs);
+      const liveCrew = crewDigestCache.get(context.thread.id) ?? rolloverCrew ?? [];
+      if (rolloverCrew && !crewDigestCache.has(context.thread.id)) {
+        crewDigestCache.set(context.thread.id, rolloverCrew);
+        pendingRolloverDigestByDocs.delete(metaDocs);
+      }
       const instructions = buildPilotInstructions({
         docsRoot: currentSettings.driveRoot,
         docsName: metaDocs,
@@ -991,6 +1309,7 @@ export default async function plugin(bb: BbPluginApi) {
         pilotDescription,
         projects: describeOwnedProjects(owned),
         docsVaultName: currentSettings.docsVaultName.trim() || undefined,
+        crew: liveCrew,
       });
       return {
         tools: [],
@@ -1073,6 +1392,20 @@ export default async function plugin(bb: BbPluginApi) {
       const page = await bb.sdk.threads.list({ archived: false, limit: THREAD_PAGE_SIZE, offset });
       threads.push(...page);
       if (page.length < THREAD_PAGE_SIZE) return threads;
+    }
+  }
+
+  async function listAllCrewThreads(pilotThreadId: string) {
+    const crew: Awaited<ReturnType<typeof bb.sdk.threads.list>> = [];
+    for (let offset = 0; ; offset += THREAD_PAGE_SIZE) {
+      const page = await bb.sdk.threads.list({
+        parentThreadId: pilotThreadId,
+        archived: false,
+        limit: THREAD_PAGE_SIZE,
+        offset,
+      });
+      crew.push(...page);
+      if (page.length < THREAD_PAGE_SIZE) return crew;
     }
   }
 
@@ -1420,8 +1753,12 @@ export default async function plugin(bb: BbPluginApi) {
       },
     });
 
+    let finalTitle = title;
     if (args.syncTitle !== false) {
       await bb.sdk.threads.update({ threadId: args.threadId, title });
+    } else {
+      const currentThread = await bb.sdk.threads.get({ threadId: args.threadId }).catch(() => null);
+      if (currentThread?.title) finalTitle = currentThread.title;
     }
 
     await savePilotRecord(args.threadId, {
@@ -1438,7 +1775,7 @@ export default async function plugin(bb: BbPluginApi) {
       name,
       icon,
       description,
-      title,
+      title: finalTitle,
       ...owned,
     };
   }
@@ -1550,15 +1887,162 @@ export default async function plugin(bb: BbPluginApi) {
 
   type ThreadRow = Awaited<ReturnType<typeof bb.sdk.threads.list>>[number];
 
+  function toDraftPilotSummary(rec: DraftPilotRecord): DraftPilotSummary {
+    const defaultProject = rec.defaultProjectId ? projectCache.get(rec.defaultProjectId) : undefined;
+    const resolvedEnv = rec.environment
+      ? resolveEnvironment(rec.environment, defaultProject?.defaultHostId ?? null)
+      : null;
+    return {
+      draftId: rec.draftId,
+      name: rec.name,
+      icon: rec.icon,
+      description: rec.description,
+      projectId: rec.projectId,
+      projectName: defaultProject?.name ?? rec.defaultProjectId,
+      projectIds: rec.projectIds,
+      defaultProjectId: rec.defaultProjectId,
+      projects: describeOwnedProjects(rec),
+      providerId: rec.providerId,
+      model: rec.model,
+      reasoningLevel: rec.reasoningLevel,
+      permissionMode: rec.permissionMode,
+      defaultEnvironment:
+        resolvedEnv && resolvedEnv.type !== "project-default"
+          ? (resolvedEnv as unknown as Record<string, unknown>)
+          : null,
+      docs: rec.docs,
+      docsDir: resolveDocsPaths(currentSettings.driveRoot, rec.docs).docsDir,
+      createdAt: rec.createdAt,
+    };
+  }
+
+  function summarizePendingInteraction(interaction: unknown): string {
+    if (!interaction || typeof interaction !== "object" || !("payload" in interaction)) {
+      return "Waiting for response";
+    }
+    const rawPayload = interaction.payload;
+    if (!rawPayload || typeof rawPayload !== "object") return "Waiting for response";
+    const payload: Record<string, unknown> = Object.fromEntries(Object.entries(rawPayload));
+    if (payload.kind === "plugin") {
+      if (typeof payload.title === "string" && payload.title.trim()) return payload.title.trim();
+      return "Action required";
+    }
+    if (payload.kind === "user_question") {
+      const questions = Array.isArray(payload.questions) ? payload.questions : [];
+      const first = questions[0];
+      if (first && typeof first === "object") {
+        if ("prompt" in first && typeof first.prompt === "string" && first.prompt.trim()) {
+          return first.prompt.trim();
+        }
+        if (
+          "shortLabel" in first &&
+          typeof first.shortLabel === "string" &&
+          first.shortLabel.trim()
+        ) {
+          return first.shortLabel.trim();
+        }
+      }
+      return "Question waiting for answer";
+    }
+    if (payload.kind === "approval") {
+      if (typeof payload.reason === "string" && payload.reason.trim()) return payload.reason.trim();
+      const rawSubject = payload.subject;
+      if (rawSubject && typeof rawSubject === "object") {
+        const subject: Record<string, unknown> = Object.fromEntries(Object.entries(rawSubject));
+        if (
+          subject.kind === "command" &&
+          typeof subject.command === "string" &&
+          subject.command.trim()
+        ) {
+          return `Approve command: ${subject.command.trim()}`;
+        }
+        if (typeof subject.path === "string" && subject.path.trim()) {
+          return `Approve edit: ${subject.path.trim()}`;
+        }
+        if (typeof subject.toolName === "string" && subject.toolName.trim()) {
+          return `Approve tool: ${subject.toolName.trim()}`;
+        }
+      }
+      return "Approval required";
+    }
+    if (typeof payload.title === "string" && payload.title.trim()) return payload.title.trim();
+    return "Waiting for response";
+  }
+
+  async function resolveAttentionLabels(
+    threads: ReadonlyArray<{ id: string; status: string; hasPendingInteraction?: boolean }>,
+  ): Promise<Map<string, string>> {
+    const labels = new Map<string, string>();
+    const pending = threads.filter((t) => Boolean(t.hasPendingInteraction));
+    for (const t of threads) {
+      if (t.hasPendingInteraction) pendingInteractionThreads.add(t.id);
+      else pendingInteractionThreads.delete(t.id);
+    }
+    if (pending.length > 0) {
+      await Promise.all(
+        pending.map(async (t) => {
+          try {
+            const list = await bb.sdk.threads.interactions.list({ threadId: t.id });
+            const active = list.find((item) => item.status === "pending") ?? list[0];
+            labels.set(t.id, active ? summarizePendingInteraction(active) : "Waiting for response");
+          } catch {
+            labels.set(t.id, "Waiting for response");
+          }
+        }),
+      );
+    }
+    for (const t of threads) {
+      if (!labels.has(t.id) && t.status === "error") {
+        labels.set(t.id, "Run failed");
+      }
+    }
+    return labels;
+  }
+
   function toPilotSummary(
     thread: Pick<
       ThreadRow,
       "id" | "title" | "status" | "providerId" | "sectionId" | "pinnedAt" | "updatedAt"
-    >,
+    > & { hasPendingInteraction?: boolean },
     rec: PilotRecord,
     crew: readonly ThreadRow[],
+    attentionLabels: ReadonlyMap<string, string>,
   ): PilotSummary {
     const defaultProject = rec.defaultProjectId ? projectCache.get(rec.defaultProjectId) : undefined;
+    const pilotPending = Boolean(thread.hasPendingInteraction);
+    const pilotNeedsAttention = pilotPending || thread.status === "error";
+    const crewSummaries = [...crew]
+      .sort((a, b) => b.updatedAt - a.updatedAt)
+      .map((c) => {
+        const hasPending = Boolean(c.hasPendingInteraction);
+        const needsAttention = hasPending || c.status === "error";
+        return {
+          id: c.id,
+          title: c.title,
+          status: c.status,
+          providerId: c.providerId,
+          model: null,
+          projectId: c.projectId,
+          projectName: projectCache.get(c.projectId)?.name ?? c.projectId,
+          updatedAt: c.updatedAt,
+          hasPendingInteraction: hasPending,
+          needsAttention,
+          attentionLabel: needsAttention ? (attentionLabels.get(c.id) ?? null) : null,
+        };
+      });
+
+    crewDigestCache.set(
+      thread.id,
+      crewSummaries.map((c) => ({
+        id: c.id,
+        title: c.title || c.id,
+        status: c.status,
+        projectName: c.projectName,
+        needsAttention: c.needsAttention,
+        attentionLabel: c.attentionLabel,
+      })),
+    );
+
     return {
       threadId: thread.id,
       name: rec.name,
@@ -1566,6 +2050,9 @@ export default async function plugin(bb: BbPluginApi) {
       description: rec.description,
       title: thread.title,
       status: thread.status,
+      hasPendingInteraction: pilotPending,
+      needsAttention: pilotNeedsAttention,
+      attentionLabel: pilotNeedsAttention ? (attentionLabels.get(thread.id) ?? null) : null,
       projectId: rec.projectId,
       projectName: defaultProject?.name ?? rec.defaultProjectId,
       projectIds: rec.projectIds,
@@ -1579,19 +2066,365 @@ export default async function plugin(bb: BbPluginApi) {
       docsDir: resolveDocsPaths(currentSettings.driveRoot, rec.docs).docsDir,
       createdAt: rec.createdAt,
       updatedAt: thread.updatedAt,
-      crew: [...crew]
-        .sort((a, b) => b.updatedAt - a.updatedAt)
-        .map((c) => ({
-          id: c.id,
-          title: c.title,
-          status: c.status,
-          providerId: c.providerId,
-          model: null,
-          projectId: c.projectId,
-          projectName: projectCache.get(c.projectId)?.name ?? c.projectId,
-          updatedAt: c.updatedAt,
-        })),
+      previousSessionIds: rec.previousSessionIds ?? [],
+      crew: crewSummaries,
     };
+  }
+
+  async function readThreadContextUsage(threadId: string): Promise<ContextUsageSummary> {
+    try {
+      const head = await bb.sdk.threads.experimental_headState({ threadId });
+      const usage = head?.contextWindowUsage;
+      if (!usage || !usage.modelContextWindow || usage.modelContextWindow <= 0) return null;
+      const percent = Math.min(
+        100,
+        Math.max(0, Math.round((usage.usedTokens / usage.modelContextWindow) * 100)),
+      );
+      return {
+        usedTokens: usage.usedTokens,
+        modelContextWindow: usage.modelContextWindow,
+        percent,
+        estimated: Boolean(usage.estimated),
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  async function createDraftPilotCore(args: {
+    projectIds: string[];
+    defaultProjectId?: string | null;
+    name?: string;
+    icon?: string;
+    description?: string;
+    docs?: string;
+    providerId?: string;
+    model?: string;
+    reasoningLevel?: string;
+    permissionMode?: "full" | "accept-edits" | "auto";
+    environment?: string;
+    sectionName?: string;
+    noSection?: boolean;
+    pin?: boolean;
+    noPin?: boolean;
+  }): Promise<DraftPilotSummary> {
+    const allProjects = await refreshProjects();
+    const ownedProjects = args.projectIds.map((selector) => matchProject(allProjects, selector));
+    const owned = normalizeOwnedProjects({
+      projectIds: ownedProjects.map((p) => p.id),
+      defaultProjectId: args.defaultProjectId,
+    });
+    const project = ownedProjects.find((p) => p.id === owned.defaultProjectId)!;
+    const name = args.name?.trim() || `${project.name} Pilot`;
+    const icon = args.icon?.trim() || "";
+    const description = args.description?.trim() || "";
+    const docsName = deriveDocsSlug(project.name, name, args.docs);
+
+    ensureDocsScaffold(currentSettings.driveRoot, docsName, {
+      projectName: project.name,
+      pilotName: name,
+      description,
+    });
+
+    const draftId = `draft_${randomUUID().replace(/-/gu, "").slice(0, 12)}`;
+    const rawPermission = args.permissionMode ?? currentSettings.defaultPermissionMode;
+    const permissionMode: "full" | "accept-edits" | "auto" =
+      rawPermission === "accept-edits" || rawPermission === "auto" ? rawPermission : "full";
+
+    const record: DraftPilotRecord = {
+      draftId,
+      docs: docsName,
+      ...owned,
+      name,
+      icon,
+      description,
+      providerId: args.providerId?.trim() || currentSettings.defaultProvider.trim(),
+      model: args.model?.trim() || currentSettings.defaultModel.trim(),
+      reasoningLevel: args.reasoningLevel?.trim() || currentSettings.defaultReasoningLevel.trim(),
+      permissionMode,
+      environment: args.environment?.trim() || currentSettings.defaultEnvironment.trim(),
+      sectionName: args.sectionName?.trim() || "",
+      noSection: Boolean(args.noSection),
+      pin: Boolean(args.pin),
+      noPin: Boolean(args.noPin),
+      createdAt: Date.now(),
+    };
+    await saveDraftRecord(draftId, record);
+    bb.realtime.publish("pilots:changed", { reason: "draft-created", draftId });
+    return toDraftPilotSummary(record);
+  }
+
+  async function startDraftPilotCore(args: {
+    draftId: string;
+    projectId?: string;
+    providerId?: string;
+    model?: string;
+    reasoningLevel?: string;
+    permissionMode?: "full" | "accept-edits" | "auto";
+    composerInput: unknown[];
+    composerEnvironment?: Record<string, unknown>;
+    executionInputSources?: Record<string, unknown>;
+    serviceTier?: string;
+    sessionOptions?: Record<string, unknown>;
+    sendAt?: number;
+    pluginSubmission?: { pluginId: string; data: unknown };
+  }) {
+    if (draftsInFlight.has(args.draftId)) {
+      throw new PluginCliError("This draft Pilot is already starting or being removed.", {
+        code: "draft_busy",
+      });
+    }
+    const draft = draftIndex.get(args.draftId);
+    if (!draft) {
+      throw new PluginCliError(`Draft Pilot not found: ${args.draftId}`, {
+        code: "draft_not_found",
+      });
+    }
+    draftsInFlight.add(args.draftId);
+    try {
+      const allProjects = await refreshProjects();
+      const availableIds = new Set(allProjects.map((p) => p.id));
+      // Drop projects that were deleted since draft creation so a valid selection can still launch.
+      const surviving = draft.projectIds.filter((id) => availableIds.has(id));
+      const requestedId = args.projectId && availableIds.has(args.projectId) ? args.projectId : null;
+      const merged =
+        requestedId && !surviving.includes(requestedId)
+          ? [requestedId, ...surviving]
+          : surviving;
+      if (merged.length === 0) {
+        throw new PluginCliError("None of this draft Pilot's projects exist anymore.", {
+          code: "project_required",
+          hint: "Pick a valid project in the composer before starting.",
+        });
+      }
+      if (merged.length > MAX_OWNED_PROJECTS) {
+        throw new PluginCliError(
+          `A Pilot can own at most ${MAX_OWNED_PROJECTS} projects. Remove one before adding another.`,
+          { code: "too_many_projects" },
+        );
+      }
+      const defaultProjectId = requestedId ?? (draft.defaultProjectId && availableIds.has(draft.defaultProjectId) ? draft.defaultProjectId : merged[0]);
+
+      const created = await createPilotCore({
+        projectSelectors: merged,
+        defaultProjectId,
+        name: draft.name,
+        icon: draft.icon,
+        description: draft.description,
+        docs: draft.docs,
+        providerId: args.providerId ?? (draft.providerId || undefined),
+        model: args.model ?? (draft.model || undefined),
+        reasoningLevel: args.reasoningLevel ?? (draft.reasoningLevel || undefined),
+        permissionMode: args.permissionMode ?? draft.permissionMode,
+        environment: draft.environment || undefined,
+        composerInput: args.composerInput,
+        composerEnvironment: args.composerEnvironment,
+        executionInputSources: args.executionInputSources,
+        serviceTier: args.serviceTier,
+        sessionOptions: args.sessionOptions,
+        sendAt: args.sendAt,
+        pluginSubmission: args.pluginSubmission,
+        sectionName: draft.sectionName || undefined,
+        noSection: draft.noSection,
+        pin: draft.pin,
+        noPin: draft.noPin,
+      });
+
+      await deleteDraftRecord(args.draftId);
+      bb.realtime.publish("pilots:changed", {
+        reason: "draft-started",
+        draftId: args.draftId,
+        threadId: created.threadId,
+      });
+      return {
+        threadId: created.threadId,
+        name: created.name,
+        docs: created.docs,
+      };
+    } finally {
+      draftsInFlight.delete(args.draftId);
+    }
+  }
+
+  async function rolloverPilotCore(args: { threadId: string; handoffNote?: string }) {
+    if (rolloversInFlight.has(args.threadId)) {
+      throw new PluginCliError("A fresh session rollover is already in progress for this Pilot.", {
+        code: "rollover_in_progress",
+      });
+    }
+    const existing = pilotIndex.get(args.threadId);
+    if (!existing) {
+      throw new PluginCliError(`Thread ${args.threadId} is not a tracked Pilot.`, {
+        code: "pilot_not_found",
+      });
+    }
+    rolloversInFlight.add(args.threadId);
+    try {
+      const [oldThread, crew, allProjects, execDefaults] = await Promise.all([
+        bb.sdk.threads.get({ threadId: args.threadId }),
+        listAllCrewThreads(args.threadId),
+        refreshProjects(),
+        bb.sdk.threads.defaultExecutionOptions({ threadId: args.threadId }).catch(() => null),
+      ]);
+
+      const targetProjectId = existing.defaultProjectId ?? oldThread.projectId;
+      const project = matchProject(allProjects, targetProjectId);
+      const paths = resolveDocsPaths(currentSettings.driveRoot, existing.docs);
+
+      const attentionLabels = await resolveAttentionLabels(crew);
+      const crewDigest: CrewDigestRow[] = crew.map((c) => {
+        const needsAttention = Boolean(c.hasPendingInteraction) || c.status === "error";
+        return {
+          id: c.id,
+          title: c.title || c.id,
+          status: c.status,
+          projectName: projectCache.get(c.projectId)?.name ?? c.projectId,
+          needsAttention,
+          attentionLabel: needsAttention ? (attentionLabels.get(c.id) ?? null) : null,
+        };
+      });
+      // Seed pending rollover digest BEFORE spawn so bb.agents.configure injects active crew on turn 1.
+      pendingRolloverDigestByDocs.set(existing.docs, crewDigest);
+
+      const activeCrewSummary =
+        crew.length > 0
+          ? `Active crew threads re-attached to you (${crew.length}): ${crew
+              .slice(0, 15)
+              .map((c) => `${c.title || c.id} (${c.id}) [${c.status}]`)
+              .join(", ")}.`
+          : "No active crew threads right now.";
+
+      const handoffKickoff = [
+        `Fresh Pilot session started for "${existing.name}" (continuing from previous session ${args.threadId}).`,
+        `Your updated PILOT.md and NOTES.md from ${paths.docsDir} are already loaded in your system instructions.`,
+        activeCrewSummary,
+        args.handoffNote?.trim() ? `Handoff note from user: ${args.handoffNote.trim()}` : "",
+        `Do not run tools yet. Reply with one short line (under 15 words) confirming you've picked up smoothly with fresh context.`,
+      ]
+        .filter(Boolean)
+        .join("\n");
+
+      // Preserve the old Pilot's execution environment and model/reasoning/permission settings when available.
+      const reuseEnvironment: Parameters<typeof bb.sdk.threads.spawn>[0]["environment"] =
+        oldThread.environmentId && oldThread.projectId === project.id
+          ? { type: "reuse", environmentId: oldThread.environmentId }
+          : resolveEnvironment(currentSettings.defaultEnvironment.trim(), project.defaultHostId);
+
+      const executionInputSources: NonNullable<
+        Parameters<typeof bb.sdk.threads.spawn>[0]["executionInputSources"]
+      > = {
+        providerId: "explicit",
+        ...(execDefaults?.model ? { model: "explicit" } : {}),
+        ...(execDefaults?.reasoningLevel ? { reasoningLevel: "explicit" } : {}),
+        ...(execDefaults?.permissionMode ? { permissionMode: "explicit" } : {}),
+        ...(execDefaults?.serviceTier ? { serviceTier: "explicit" } : {}),
+      };
+
+      let spawned: Awaited<ReturnType<typeof bb.sdk.threads.spawn>>;
+      try {
+        spawned = await bb.sdk.threads.spawn({
+          projectId: project.id,
+          title: existing.name,
+          providerId: oldThread.providerId,
+          ...(execDefaults?.model ? { model: execDefaults.model } : {}),
+          ...(execDefaults?.reasoningLevel ? { reasoningLevel: execDefaults.reasoningLevel } : {}),
+          ...(execDefaults?.permissionMode ? { permissionMode: execDefaults.permissionMode } : {}),
+          ...(execDefaults?.serviceTier ? { serviceTier: execDefaults.serviceTier } : {}),
+          executionInputSources,
+          sectionId: oldThread.sectionId ?? null,
+          pinned: Boolean(oldThread.pinnedAt),
+          environment: reuseEnvironment,
+          pluginMetadata: {
+            role: "pilot",
+            docs: existing.docs,
+            name: existing.name,
+            icon: compactIcon(existing.icon),
+            description: existing.description,
+            projectIds: existing.projectIds,
+            defaultProjectId: existing.defaultProjectId,
+          },
+          input: [
+            {
+              type: "text",
+              text: handoffKickoff,
+              mentions: [],
+              visibility: "agent-only",
+            },
+          ],
+        });
+      } catch (err) {
+        pendingRolloverDigestByDocs.delete(existing.docs);
+        throw err;
+      }
+
+      crewDigestCache.set(spawned.id, crewDigest);
+      const previousSessionIds = [...(existing.previousSessionIds ?? []), args.threadId].slice(-10);
+      await savePilotRecord(spawned.id, {
+        ...existing,
+        previousSessionIds,
+      });
+
+      let reparentedCrewCount = 0;
+      const failedCrewIds: string[] = [];
+      for (const child of crew) {
+        try {
+          await bb.sdk.threads.update({
+            threadId: child.id,
+            parentThreadId: spawned.id,
+          });
+          reparentedCrewCount += 1;
+        } catch (err) {
+          failedCrewIds.push(child.id);
+          bb.log.warn(
+            `Could not reparent crew thread ${child.id} during rollover: ${err instanceof Error ? err.message : String(err)}`,
+          );
+        }
+      }
+
+      // Never retire or archive the old Pilot if any crew failed to transfer, because BB releases
+      // unarchived children when a parent thread is archived.
+      if (failedCrewIds.length > 0) {
+        bb.realtime.publish("pilots:changed", {
+          reason: "rollover-partial",
+          oldThreadId: args.threadId,
+          threadId: spawned.id,
+        });
+        throw new PluginCliError(
+          `Fresh session ${spawned.id} was created, but ${failedCrewIds.length} crew thread(s) could not be moved (${failedCrewIds.join(", ")}). The previous session was kept intact so no crew were stranded.`,
+          { code: "rollover_partial" },
+        );
+      }
+
+      // Clear role metadata FIRST so stale metadata can never resurrect the retired Pilot on resume.
+      await bb.sdk.threads.updatePluginMetadata({
+        threadId: args.threadId,
+        remove: ["role"],
+      });
+      await deletePilotRecord(args.threadId);
+      await bb.sdk.threads.update({ threadId: args.threadId, sectionId: null }).catch((err) => {
+        bb.log.warn(
+          `Could not clear section on retired Pilot ${args.threadId}: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      });
+      await bb.sdk.threads.archive({ threadId: args.threadId }).catch((err) => {
+        bb.log.warn(
+          `Could not archive retired Pilot ${args.threadId}: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      });
+
+      bb.realtime.publish("pilots:changed", {
+        reason: "rollover",
+        oldThreadId: args.threadId,
+        threadId: spawned.id,
+      });
+      return {
+        oldThreadId: args.threadId,
+        newThreadId: spawned.id,
+        reparentedCrewCount,
+      };
+    } finally {
+      rolloversInFlight.delete(args.threadId);
+    }
   }
 
   async function getFullState() {
@@ -1632,10 +2465,20 @@ export default async function plugin(bb: BbPluginApi) {
       });
     }
 
-    const pilots = activeThreads.flatMap((t) => {
+    const pilotThreads = activeThreads.filter((t) => pilotIndex.has(t.id));
+    const relevantThreads = [
+      ...pilotThreads,
+      ...pilotThreads.flatMap((t) => crewByPilot.get(t.id) ?? []),
+    ];
+    const attentionLabels = await resolveAttentionLabels(relevantThreads);
+
+    const pilots = pilotThreads.flatMap((t) => {
       const rec = pilotIndex.get(t.id);
-      return rec ? [toPilotSummary(t, rec, crewByPilot.get(t.id) ?? [])] : [];
+      return rec ? [toPilotSummary(t, rec, crewByPilot.get(t.id) ?? [], attentionLabels)] : [];
     });
+    const drafts = [...draftIndex.values()]
+      .sort((a, b) => b.createdAt - a.createdAt)
+      .map((rec) => toDraftPilotSummary(rec));
 
     const providerSummaries = providers.map((p) => ({
       id: p.id,
@@ -1652,6 +2495,7 @@ export default async function plugin(bb: BbPluginApi) {
 
     return {
       pilots,
+      drafts,
       projects: projectSummaries,
       providers: providerSummaries,
       looseThreads,
@@ -1689,21 +2533,31 @@ export default async function plugin(bb: BbPluginApi) {
     async getThreadContext({ threadId }) {
       const rec = pilotIndex.get(threadId);
       if (rec) {
-        const [thread, crew, docsVault] = await Promise.all([
+        const [thread, crew, docsVault, contextUsage, pilotInteractions] = await Promise.all([
           bb.sdk.threads.get({ threadId }),
-          bb.sdk.threads.list({
-            parentThreadId: threadId,
-            archived: false,
-            limit: THREAD_PAGE_SIZE,
-          }),
+          listAllCrewThreads(threadId),
           resolveDocsVaultStatus(),
+          readThreadContextUsage(threadId),
+          bb.sdk.threads.interactions.list({ threadId }).catch(() => []),
           refreshProjects(),
         ]);
+        const activePilotInteraction = pilotInteractions.find((i) => i.status === "pending");
+        const pilotThreadWithPending = {
+          ...thread,
+          hasPendingInteraction: Boolean(activePilotInteraction),
+        };
+        const attentionLabels = await resolveAttentionLabels(crew);
+        if (activePilotInteraction) {
+          attentionLabels.set(thread.id, summarizePendingInteraction(activePilotInteraction));
+        } else if (thread.status === "error") {
+          attentionLabels.set(thread.id, "Run failed");
+        }
         return {
           kind: "pilot" as const,
           docsRoot: currentSettings.driveRoot,
           docsVault,
-          pilot: toPilotSummary(thread, rec, crew),
+          contextUsage,
+          pilot: toPilotSummary(pilotThreadWithPending, rec, crew, attentionLabels),
         };
       }
 
@@ -1839,6 +2693,7 @@ export default async function plugin(bb: BbPluginApi) {
         },
         reports: artifacts.reports,
         skills: artifacts.skills,
+        skillEntries: artifacts.skillEntries,
       };
     },
     async saveDocsFile({ threadId, file, content }) {
@@ -1851,6 +2706,52 @@ export default async function plugin(bb: BbPluginApi) {
     },
     async connectDocsVault() {
       return connectDocsVaultCore();
+    },
+    async createDraftPilot(input) {
+      return createDraftPilotCore(input);
+    },
+    async startDraftPilot(input) {
+      return startDraftPilotCore(input);
+    },
+    async deleteDraftPilot({ draftId }) {
+      if (draftsInFlight.has(draftId)) {
+        throw new PluginCliError("This draft Pilot is currently starting.", {
+          code: "draft_busy",
+        });
+      }
+      draftsInFlight.add(draftId);
+      try {
+        const deleted = await deleteDraftRecord(draftId);
+        if (deleted) {
+          bb.realtime.publish("pilots:changed", { reason: "draft-deleted", draftId });
+        }
+        return { deleted };
+      } finally {
+        draftsInFlight.delete(draftId);
+      }
+    },
+    async rolloverPilot(input) {
+      return rolloverPilotCore(input);
+    },
+    async getSkillFile({ threadId, name }) {
+      const rec = pilotIndex.get(threadId);
+      if (!rec) throw new Error(`Pilot not found for thread ${threadId}`);
+      return readSkillFile(currentSettings.driveRoot, rec.docs, name);
+    },
+    async createSkillFile({ threadId, name, content }) {
+      const rec = pilotIndex.get(threadId);
+      if (!rec) throw new Error(`Pilot not found for thread ${threadId}`);
+      return createSkillFile(currentSettings.driveRoot, rec.docs, name, content);
+    },
+    async saveSkillFile({ threadId, name, content }) {
+      const rec = pilotIndex.get(threadId);
+      if (!rec) throw new Error(`Pilot not found for thread ${threadId}`);
+      return writeSkillFile(currentSettings.driveRoot, rec.docs, name, content);
+    },
+    async deleteSkillFile({ threadId, name }) {
+      const rec = pilotIndex.get(threadId);
+      if (!rec) throw new Error(`Pilot not found for thread ${threadId}`);
+      return { deleted: deleteSkillFile(currentSettings.driveRoot, rec.docs, name) };
     },
   });
 
@@ -2048,6 +2949,94 @@ export default async function plugin(bb: BbPluginApi) {
             return {
               exitCode: 0,
               stdout: `Promoted ${threadId} to Pilot "${payload.name}" (docs: ${payload.docsDir}${sectionSuffix})\nNote: updated instructions take effect on the next session start/resume.\n`,
+            };
+          },
+        }),
+
+        update: cliCommand({
+          summary: "Update a Pilot's name, one-line description, or icon (defaults to current thread)",
+          options: {
+            thread: {
+              type: "string",
+              description: "Pilot thread ID (defaults to current thread)",
+            },
+            name: {
+              type: "string",
+              description: "New Pilot display name",
+            },
+            description: {
+              type: "string",
+              description: "Updated one-line description of what this Pilot owns",
+            },
+            icon: {
+              type: "string",
+              description: "Emoji or icon:<name>",
+            },
+            json: {
+              type: "boolean",
+              description: "Emit machine-readable JSON",
+            },
+          },
+          async run({ options }, ctx) {
+            const threadId = options.thread?.trim() || ctx.threadId?.trim();
+            if (!threadId) {
+              throw new PluginCliError("No Pilot thread specified.", {
+                code: "thread_required",
+                hint: "Pass --thread <pilot-thread-id> or run from inside a Pilot thread.",
+              });
+            }
+            const icon = parseCliIcon(options.icon);
+            const payload = await updatePilotCore({
+              threadId,
+              ...(options.name !== undefined ? { name: options.name } : {}),
+              ...(options.description !== undefined ? { description: options.description } : {}),
+              ...(icon !== undefined ? { icon } : {}),
+              syncTitle: options.name !== undefined,
+            });
+            if (options.json) {
+              return { exitCode: 0, stdout: `${JSON.stringify(withCliIcon(payload), null, 2)}\n` };
+            }
+            return {
+              exitCode: 0,
+              stdout: `Updated Pilot "${payload.name}" (${payload.threadId})${payload.description ? ` — ${payload.description}` : ""}.\n`,
+            };
+          },
+        }),
+
+        rollover: cliCommand({
+          summary: "Roll a Pilot into a fresh session with updated Docs and reparented crew",
+          options: {
+            thread: {
+              type: "string",
+              description: "Pilot thread ID (defaults to current thread)",
+            },
+            note: {
+              type: "string",
+              description: "Optional handoff note carried into the fresh session",
+            },
+            json: {
+              type: "boolean",
+              description: "Emit machine-readable JSON",
+            },
+          },
+          async run({ options }, ctx) {
+            const threadId = options.thread?.trim() || ctx.threadId?.trim();
+            if (!threadId) {
+              throw new PluginCliError("No Pilot thread specified.", {
+                code: "thread_required",
+                hint: "Pass --thread <pilot-thread-id> or run from inside a Pilot thread.",
+              });
+            }
+            const payload = await rolloverPilotCore({
+              threadId,
+              handoffNote: options.note,
+            });
+            if (options.json) {
+              return { exitCode: 0, stdout: `${JSON.stringify(payload, null, 2)}\n` };
+            }
+            return {
+              exitCode: 0,
+              stdout: `Rolled Pilot ${payload.oldThreadId} → ${payload.newThreadId} (reparented ${payload.reparentedCrewCount} crew thread(s)).\n`,
             };
           },
         }),

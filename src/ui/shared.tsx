@@ -453,15 +453,29 @@ export function sortPilots(pilots: readonly PilotSummary[]): PilotSummary[] {
 
 export type PilotTab = "crew" | "docs" | "settings";
 
-export function parsePilotPath(subPath: string): { pilotId: string | null; tab: PilotTab } {
-  const [rawId, rawTab] = subPath.split("/").filter(Boolean);
+export function formatTokenCount(tokens: number): string {
+  if (tokens >= 1_000_000) return `${(tokens / 1_000_000).toFixed(1)}M`;
+  if (tokens >= 1_000) return `${Math.round(tokens / 1_000)}k`;
+  return String(tokens);
+}
+
+export function parsePilotPath(subPath: string): {
+  pilotId: string | null;
+  draftId: string | null;
+  tab: PilotTab;
+} {
+  const parts = subPath.split("/").filter(Boolean);
+  if (parts[0] === "draft" && parts[1]) {
+    return { pilotId: null, draftId: decodeURIComponent(parts[1]), tab: "crew" };
+  }
+  const [rawId, rawTab] = parts;
   const tab: PilotTab =
     rawTab === "docs" || rawTab === "drive"
       ? "docs"
       : rawTab === "settings"
         ? "settings"
         : "crew";
-  return { pilotId: rawId ? decodeURIComponent(rawId) : null, tab };
+  return { pilotId: rawId ? decodeURIComponent(rawId) : null, draftId: null, tab };
 }
 
 export function usePilotState(): {

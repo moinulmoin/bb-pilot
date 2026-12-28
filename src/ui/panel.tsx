@@ -8,15 +8,18 @@ import {
   type ReactNode,
 } from "react";
 import {
+  experimental_NewThreadComposer as NewThreadComposer,
   experimental_useAppPanel as useAppPanel,
   experimental_usePanelTabs as usePanelTabs,
   useBbNavigate,
   useRpc,
+  type NewThreadRequest,
   type PluginNavPanelProps,
 } from "@get-bb/plugin-sdk/app";
 import { toast } from "sonner";
 import type {
   DocsVaultStatus,
+  DraftPilotSummary,
   LooseThreadSummary,
   PilotStatePayload,
   PilotSummary,
@@ -59,14 +62,14 @@ type DocsFileName = "PILOT.md" | "CREW.md" | "NOTES.md";
 type CrewAction = "task" | "adopt" | null;
 
 const DOCS_FILES: ReadonlyArray<{ name: DocsFileName; hint: string }> = [
-  { name: "NOTES.md", hint: "Living plan: active work, open decisions, and next steps." },
-  { name: "PILOT.md", hint: "Rules and guardrails that only this Pilot reads." },
-  { name: "CREW.md", hint: "Standing rules automatically injected into every crew thread." },
+  { name: "PILOT.md", hint: "Pilot-only rules and guardrails. Crew threads never read this file." },
+  { name: "CREW.md", hint: "Standing rules read by every crew thread this Pilot runs." },
+  { name: "NOTES.md", hint: "The Pilot's own living plan, active work, and open decisions." },
 ];
 
 const TABS: ReadonlyArray<{ id: PilotTab; label: string }> = [
   { id: "crew", label: "Crew" },
-  { id: "docs", label: "Docs" },
+  { id: "docs", label: "Instructions & Docs" },
   { id: "settings", label: "Settings" },
 ];
 
@@ -81,18 +84,21 @@ function openPilotPage(
 export function PilotsPanel({ subPath }: PluginNavPanelProps) {
   const navigate = useBbNavigate();
   const { state, error, refresh } = usePilotState();
-  const { pilotId, tab } = parsePilotPath(subPath);
+  const { pilotId, draftId, tab } = parsePilotPath(subPath);
   // A just-created or just-promoted Pilot can be routed to before this page's state has it.
-  const [checkedId, setCheckedId] = useState<string | null>(null);
+  const [checkedKey, setCheckedKey] = useState<string | null>(null);
 
   const pilot = pilotId ? state?.pilots.find((p) => p.threadId === pilotId) : undefined;
+  const draft = draftId ? state?.drafts.find((d) => d.draftId === draftId) : undefined;
   const firstPilotId = useMemo(
     () => (state ? (sortPilots(state.pilots)[0]?.threadId ?? null) : null),
     [state],
   );
+  const firstDraftId = state?.drafts[0]?.draftId ?? null;
   const loaded = state !== null;
   const isNewLink = pilotId === "new";
-  const missing = loaded && !pilot && pilotId !== null && !isNewLink;
+  const targetKey = draftId ? `draft:${draftId}` : pilotId;
+  const missing = loaded && !pilot && !draft && targetKey !== null && !isNewLink;
 
   useEffect(() => {
     if (!isNewLink) return;
@@ -101,21 +107,28 @@ export function PilotsPanel({ subPath }: PluginNavPanelProps) {
   }, [isNewLink, navigate]);
 
   useEffect(() => {
-    if (pilotId === null && firstPilotId) {
-      navigate.toPluginPanel("pilots", { subPath: firstPilotId, replace: true });
+    if (pilotId === null && draftId === null) {
+      if (firstDraftId) {
+        navigate.toPluginPanel("pilots", {
+          subPath: `draft/${encodeURIComponent(firstDraftId)}`,
+          replace: true,
+        });
+      } else if (firstPilotId) {
+        navigate.toPluginPanel("pilots", { subPath: firstPilotId, replace: true });
+      }
     }
-  }, [pilotId, firstPilotId, navigate]);
+  }, [pilotId, draftId, firstDraftId, firstPilotId, navigate]);
 
   useEffect(() => {
-    if (!missing || checkedId === pilotId) return;
+    if (!missing || checkedKey === targetKey) return;
     let cancelled = false;
     void refresh().then(() => {
-      if (!cancelled) setCheckedId(pilotId);
+      if (!cancelled) setCheckedKey(targetKey);
     });
     return () => {
       cancelled = true;
     };
-  }, [missing, checkedId, pilotId, refresh]);
+  }, [missing, checkedKey, targetKey, refresh]);
 
   if (!state && error) {
     return (
@@ -124,6 +137,17 @@ export function PilotsPanel({ subPath }: PluginNavPanelProps) {
           Try again
         </button>
       </CenteredMessage>
+    );
+  }
+  if (draft && state) {
+    return (
+      <DraftPilotRoom
+        key={draft.draftId}
+        draft={draft}
+        docsRoot={state.settings.docsRoot}
+        docsVault={state.docsVault}
+        onChanged={refresh}
+      />
     );
   }
   if (pilot && state) {
@@ -137,8 +161,10 @@ export function PilotsPanel({ subPath }: PluginNavPanelProps) {
       />
     );
   }
-  if (state && state.pilots.length === 0) return <Onboarding state={state} />;
-  if (missing && checkedId === pilotId) {
+  if (state && state.pilots.length === 0 && state.drafts.length === 0) {
+    return <Onboarding state={state} />;
+  }
+  if (missing && checkedKey === targetKey) {
     return (
       <CenteredMessage
         title="This Pilot is no longer here"
@@ -155,6 +181,133 @@ export function PilotsPanel({ subPath }: PluginNavPanelProps) {
     );
   }
   return <PanelSkeleton />;
+}
+
+/**
+ * Zero-turn empty Pilot room: displays the new Pilot's identity and BB's native composer.
+ * No LLM turn runs until the user sends their first real message, which spawns the thread
+ * straight into the native Pilots section.
+ */
+function DraftPilotRoom({
+  draft,
+  docsRoot,
+  docsVault,
+  onChanged,
+}: {
+  draft: DraftPilotSummary;
+  docsRoot: string;
+  docsVault: DocsVaultStatus;
+  onChanged: () => Promise<void>;
+}) {
+  const rpc = useRpc<typeof rpcContract>();
+  const navigate = useBbNavigate();
+  const [discarding, setDiscarding] = useState(false);
+
+  const docsHref =
+    docsVault.connected && docsVault.vaultId
+      ? buildBbDocsHref(docsVault.vaultId, draft.docs, "NOTES.md")
+      : null;
+
+  const handleSubmit = async (request: NewThreadRequest) => {
+    const res = await rpc.call("startDraftPilot", {
+      draftId: draft.draftId,
+      projectId: request.projectId,
+      providerId: request.providerId,
+      model: request.model,
+      reasoningLevel: request.reasoningLevel,
+      permissionMode: request.permissionMode,
+      composerInput: request.input,
+      composerEnvironment: request.environment as unknown as Record<string, unknown>,
+      executionInputSources: request.executionInputSources as unknown as Record<string, unknown>,
+      ...(request.serviceTier ? { serviceTier: request.serviceTier } : {}),
+      ...(request.sessionOptions
+        ? { sessionOptions: request.sessionOptions as Record<string, unknown> }
+        : {}),
+      ...(request.sendAt !== undefined ? { sendAt: request.sendAt } : {}),
+      ...(request.pluginSubmission ? { pluginSubmission: request.pluginSubmission } : {}),
+    });
+    toast.success(`${res.name} started`);
+    void onChanged();
+    navigate.toThread(res.threadId);
+  };
+
+  const handleDiscard = async () => {
+    setDiscarding(true);
+    try {
+      await rpc.call("deleteDraftPilot", { draftId: draft.draftId });
+      await onChanged();
+      navigate.toPluginPanel("pilots", { replace: true });
+    } catch (err) {
+      toast.error(errorMessage(err, "Could not discard draft Pilot."));
+      setDiscarding(false);
+    }
+  };
+
+  return (
+    <div className="flex h-full flex-col bg-background text-foreground">
+      <div className="flex items-center justify-between gap-2 border-b border-border px-6 py-3 text-xs">
+        <div className="flex min-w-0 items-center gap-2 text-muted-foreground">
+          <span className="rounded bg-muted px-1.5 py-0.5 text-[11px] font-medium text-foreground">
+            Ready
+          </span>
+          <span className="truncate font-mono">
+            {formatDocsPath(draft.docsDir, docsRoot, draft.docs)}
+          </span>
+        </div>
+        <div className="flex shrink-0 items-center gap-1.5">
+          {docsHref && (
+            <a href={docsHref} className={GHOST_BUTTON}>
+              <Icon name="FileText" className="size-3.5" aria-hidden />
+              Pilot Docs
+            </a>
+          )}
+          <button
+            type="button"
+            disabled={discarding}
+            onClick={() => void handleDiscard()}
+            className={GHOST_BUTTON}
+          >
+            {discarding ? "Discarding…" : "Discard"}
+          </button>
+        </div>
+      </div>
+
+      <div className="mx-auto flex w-full max-w-3xl flex-1 flex-col justify-center px-6 py-10">
+        <div className="mb-8 flex flex-col items-center text-center">
+          <div className="mb-3 flex size-14 items-center justify-center rounded-2xl border border-border bg-card shadow-xs">
+            <PilotIcon providerId={draft.providerId} icon={draft.icon} size="lg" />
+          </div>
+          <h1 className="text-xl font-semibold tracking-tight text-foreground">{draft.name}</h1>
+          <div className="mt-2 flex flex-wrap items-center justify-center gap-1.5">
+            {draft.projects.map((project) => (
+              <ProjectPill key={project.id} name={project.name} />
+            ))}
+          </div>
+          <p className="mt-3 max-w-md text-sm text-muted-foreground">
+            Tell <span className="text-foreground">{draft.name}</span> what it owns and what to
+            tackle first. It will save its own rules and plan into Pilot Docs as you go.
+          </p>
+        </div>
+
+        <NewThreadComposer
+          defaultProjectId={draft.defaultProjectId ?? undefined}
+          defaultProviderId={draft.providerId || undefined}
+          defaultModel={draft.model || undefined}
+          defaultReasoningLevel={
+            (draft.reasoningLevel || undefined) as NewThreadRequest["reasoningLevel"]
+          }
+          defaultPermissionMode={draft.permissionMode}
+          defaultEnvironment={
+            (draft.defaultEnvironment ?? undefined) as NewThreadRequest["environment"] | undefined
+          }
+          placeholder={`Tell ${draft.name} what it owns and what to work on first…`}
+          draftKey={`bb-pilot-draft:${draft.draftId}`}
+          layout="contained"
+          onSubmit={handleSubmit}
+        />
+      </div>
+    </div>
+  );
 }
 
 function CenteredMessage({
@@ -734,6 +887,10 @@ function AdoptPicker({
   );
 }
 
+type InstructionSelection =
+  | { kind: "doc"; file: DocsFileName }
+  | { kind: "skill"; name: string };
+
 function DocsTab({
   pilot,
   docsRoot,
@@ -746,59 +903,217 @@ function DocsTab({
   onChanged: () => Promise<void>;
 }) {
   const rpc = useRpc<typeof rpcContract>();
-  const [file, setFile] = useState<DocsFileName>("NOTES.md");
+  const [selected, setSelected] = useState<InstructionSelection>({ kind: "doc", file: "PILOT.md" });
   const [data, setData] = useState<{
     files: Record<DocsFileName, string>;
     reports: string[];
     skills: string[];
+    skillEntries: Array<{ name: string; storage: "dir" | "flat"; relPath: string }>;
     docsVault: DocsVaultStatus;
   } | null>(null);
-  const [drafts, setDrafts] = useState<Partial<Record<DocsFileName, string>>>({});
+  const [docDrafts, setDocDrafts] = useState<Partial<Record<DocsFileName, string>>>({});
+  const [skillContents, setSkillContents] = useState<Record<string, string>>({});
+  const [skillDrafts, setSkillDrafts] = useState<Record<string, string>>({});
+  const [loadingSkill, setLoadingSkill] = useState(false);
+  const [creatingSkill, setCreatingSkill] = useState(false);
+  const [newSkillName, setNewSkillName] = useState("");
+  const [editingNotes, setEditingNotes] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [connectingVault, setConnectingVault] = useState(false);
 
-  const load = useCallback(async () => {
-    try {
-      const res = await rpc.call("getDocsFiles", { threadId: pilot.threadId });
-      setData({
-        files: res.files,
-        reports: res.reports,
-        skills: res.skills,
-        docsVault: res.docsVault,
-      });
-      setError(null);
-    } catch (err) {
-      setError(errorMessage(err, "Could not read Pilot Docs."));
-    }
-  }, [rpc, pilot.threadId]);
+  const load = useCallback(
+    async (reloadSkillName?: string) => {
+      try {
+        const res = await rpc.call("getDocsFiles", { threadId: pilot.threadId });
+        const validSkills = new Set(res.skills);
+        setData({
+          files: res.files,
+          reports: res.reports,
+          skills: res.skills,
+          skillEntries: res.skillEntries,
+          docsVault: res.docsVault,
+        });
+        setSkillContents((prev) => {
+          const next: Record<string, string> = {};
+          for (const [k, v] of Object.entries(prev)) {
+            if (validSkills.has(k)) next[k] = v;
+          }
+          return next;
+        });
+        if (reloadSkillName && validSkills.has(reloadSkillName)) {
+          const refreshed = await rpc.call("getSkillFile", {
+            threadId: pilot.threadId,
+            name: reloadSkillName,
+          });
+          setSkillContents((prev) => ({ ...prev, [refreshed.name]: refreshed.content }));
+        }
+        setError(null);
+      } catch (err) {
+        setError(errorMessage(err, "Could not read Pilot Docs."));
+      }
+    },
+    [rpc, pilot.threadId],
+  );
 
   useEffect(() => {
     void load();
   }, [load]);
 
-  const isDirty = (name: DocsFileName) =>
-    data !== null && drafts[name] !== undefined && drafts[name] !== data.files[name];
-  const dirty = isDirty(file);
-  const content = drafts[file] ?? data?.files[file] ?? "";
-  const vault = data?.docsVault ?? initialVault;
-  const openInDocsHref =
-    vault.connected && vault.vaultId ? buildBbDocsHref(vault.vaultId, pilot.docs, file) : null;
+  const openSkill = useCallback(
+    async (name: string, force = false) => {
+      setSelected({ kind: "skill", name });
+      if (!force && skillContents[name] !== undefined) return;
+      setLoadingSkill(true);
+      try {
+        const res = await rpc.call("getSkillFile", { threadId: pilot.threadId, name });
+        setSkillContents((prev) => ({ ...prev, [res.name]: res.content }));
+      } catch (err) {
+        toast.error(errorMessage(err, `Could not read skill ${name}.`));
+      } finally {
+        setLoadingSkill(false);
+      }
+    },
+    [rpc, pilot.threadId, skillContents],
+  );
 
-  const clearDraft = (name: DocsFileName) =>
-    setDrafts((prev) => {
-      const { [name]: _discarded, ...rest } = prev;
-      return rest;
-    });
+  const isDocDirty = (name: DocsFileName) =>
+    data !== null && docDrafts[name] !== undefined && docDrafts[name] !== data.files[name];
+  const isSkillDirty = (name: string) =>
+    skillDrafts[name] !== undefined && skillDrafts[name] !== (skillContents[name] ?? "");
+
+  const dirty =
+    selected.kind === "doc" ? isDocDirty(selected.file) : isSkillDirty(selected.name);
+  const content =
+    selected.kind === "doc"
+      ? (docDrafts[selected.file] ?? data?.files[selected.file] ?? "")
+      : (skillDrafts[selected.name] ?? skillContents[selected.name] ?? "");
+  const isReadOnlyNotes = selected.kind === "doc" && selected.file === "NOTES.md" && !editingNotes;
+
+  const vault = data?.docsVault ?? initialVault;
+  const selectedSkillEntry =
+    selected.kind === "skill"
+      ? data?.skillEntries.find((entry) => entry.name === selected.name)
+      : undefined;
+  const openInDocsRelPath =
+    selected.kind === "doc"
+      ? selected.file
+      : (selectedSkillEntry?.relPath ?? `skills/${selected.name}/SKILL.md`);
+  const openInDocsHref =
+    vault.connected && vault.vaultId
+      ? buildBbDocsHref(vault.vaultId, pilot.docs, openInDocsRelPath)
+      : null;
+
+  const clearCurrentDraft = () => {
+    if (selected.kind === "doc") {
+      setDocDrafts((prev) => {
+        const { [selected.file]: _discarded, ...rest } = prev;
+        return rest;
+      });
+    } else {
+      setSkillDrafts((prev) => {
+        const { [selected.name]: _discarded, ...rest } = prev;
+        return rest;
+      });
+    }
+  };
 
   const save = async () => {
     setSaving(true);
     try {
-      await rpc.call("saveDocsFile", { threadId: pilot.threadId, file, content });
-      setData((prev) => prev && { ...prev, files: { ...prev.files, [file]: content } });
-      toast.success(`Saved ${file}`);
+      if (selected.kind === "doc") {
+        await rpc.call("saveDocsFile", {
+          threadId: pilot.threadId,
+          file: selected.file,
+          content,
+        });
+        setData(
+          (prev) => prev && { ...prev, files: { ...prev.files, [selected.file]: content } },
+        );
+        clearCurrentDraft();
+        toast.success(`Saved ${selected.file}`);
+      } else {
+        const res = await rpc.call("saveSkillFile", {
+          threadId: pilot.threadId,
+          name: selected.name,
+          content,
+        });
+        setSkillContents((prev) => ({ ...prev, [res.name]: content }));
+        clearCurrentDraft();
+        toast.success(`Saved skill ${res.name}`);
+      }
     } catch (err) {
-      toast.error(errorMessage(err, `Could not save ${file}.`));
+      toast.error(errorMessage(err, "Could not save changes."));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const createSkill = async (e: FormEvent) => {
+    e.preventDefault();
+    const raw = newSkillName.trim();
+    if (!raw) return;
+    setSaving(true);
+    try {
+      const starter = `# ${raw}\n\nStep-by-step procedure for this Pilot and its crew.\n`;
+      const res = await rpc.call("createSkillFile", {
+        threadId: pilot.threadId,
+        name: raw,
+        content: starter,
+      });
+      setSkillContents((prev) => ({ ...prev, [res.name]: starter }));
+      setSkillDrafts((prev) => {
+        const { [res.name]: _discarded, ...rest } = prev;
+        return rest;
+      });
+      setData((prev) =>
+        prev
+          ? {
+              ...prev,
+              skills: [...new Set([...prev.skills, res.name])].sort(),
+              skillEntries: [
+                ...prev.skillEntries.filter((entry) => entry.name !== res.name),
+                { name: res.name, storage: "dir" as const, relPath: res.relPath },
+              ].sort((a, b) => a.name.localeCompare(b.name)),
+            }
+          : prev,
+      );
+      setNewSkillName("");
+      setCreatingSkill(false);
+      setSelected({ kind: "skill", name: res.name });
+      toast.success(`Created skill ${res.name}`);
+    } catch (err) {
+      toast.error(errorMessage(err, "Could not create skill."));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const removeSkill = async (name: string) => {
+    setSaving(true);
+    try {
+      await rpc.call("deleteSkillFile", { threadId: pilot.threadId, name });
+      setSkillContents((prev) => {
+        const { [name]: _removed, ...rest } = prev;
+        return rest;
+      });
+      setSkillDrafts((prev) => {
+        const { [name]: _removed, ...rest } = prev;
+        return rest;
+      });
+      setData((prev) =>
+        prev
+          ? {
+              ...prev,
+              skills: prev.skills.filter((s) => s !== name),
+              skillEntries: prev.skillEntries.filter((entry) => entry.name !== name),
+            }
+          : prev,
+      );
+      setSelected({ kind: "doc", file: "PILOT.md" });
+      toast.success(`Deleted skill ${name}`);
+    } catch (err) {
+      toast.error(errorMessage(err, `Could not delete skill ${name}.`));
     } finally {
       setSaving(false);
     }
@@ -836,102 +1151,247 @@ function DocsTab({
   }
 
   return (
-    <div>
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div role="group" aria-label="Pilot Docs" className="flex gap-1">
-          {DOCS_FILES.map(({ name }) => (
-            <button
-              key={name}
-              type="button"
-              aria-pressed={file === name}
-              onClick={() => setFile(name)}
-              className={`inline-flex h-7 items-center gap-1.5 rounded-md px-2.5 font-mono text-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
-                file === name
-                  ? "bg-accent text-foreground"
-                  : "text-muted-foreground hover:bg-accent hover:text-foreground"
-              }`}
-            >
-              {name}
-              {isDirty(name) && (
-                <span
-                  role="img"
-                  aria-label="Unsaved changes"
-                  className="size-1.5 rounded-full bg-foreground"
+    <div className="space-y-6">
+      <div className="grid gap-6 @2xl:grid-cols-[220px_minmax(0,1fr)]">
+        <aside className="space-y-4">
+          <div className="space-y-1">
+            <div className="px-2 text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
+              Instructions
+            </div>
+            {DOCS_FILES.map(({ name }) => {
+              const active = selected.kind === "doc" && selected.file === name;
+              return (
+                <button
+                  key={name}
+                  type="button"
+                  aria-pressed={active}
+                  onClick={() => {
+                    setSelected({ kind: "doc", file: name });
+                    if (name === "NOTES.md" && !isDocDirty("NOTES.md")) {
+                      void load();
+                    }
+                  }}
+                  className={`flex w-full items-center justify-between rounded-md px-2.5 py-1.5 text-left font-mono text-xs transition-colors ${
+                    active
+                      ? "bg-accent font-medium text-foreground"
+                      : "text-muted-foreground hover:bg-accent/60 hover:text-foreground"
+                  }`}
+                >
+                  <span className="truncate">{name}</span>
+                  {name === "NOTES.md" ? (
+                    <span className="rounded bg-muted px-1 py-0.5 font-sans text-[10px] text-muted-foreground">
+                      Pilot
+                    </span>
+                  ) : isDocDirty(name) ? (
+                    <span className="size-1.5 rounded-full bg-foreground" aria-label="Unsaved" />
+                  ) : null}
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="space-y-1">
+            <div className="flex items-center justify-between px-2">
+              <span className="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
+                Skills ({data.skills.length})
+              </span>
+              <button
+                type="button"
+                onClick={() => setCreatingSkill((v) => !v)}
+                className="rounded px-1 py-0.5 text-[11px] text-muted-foreground hover:bg-accent hover:text-foreground"
+              >
+                + New
+              </button>
+            </div>
+            {creatingSkill && (
+              <form onSubmit={(e) => void createSkill(e)} className="space-y-1.5 px-1 pt-1">
+                <input
+                  type="text"
+                  autoFocus
+                  value={newSkillName}
+                  onChange={(e) => setNewSkillName(e.target.value)}
+                  placeholder="release-checklist"
+                  maxLength={64}
+                  className={`${INPUT} h-8 text-xs`}
                 />
+                <div className="flex justify-end gap-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCreatingSkill(false);
+                      setNewSkillName("");
+                    }}
+                    className={GHOST_BUTTON}
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={saving || !newSkillName.trim()}
+                    className="h-7 rounded-md bg-primary px-2 text-xs font-medium text-primary-foreground hover:bg-primary/90 disabled:opacity-50"
+                  >
+                    Create
+                  </button>
+                </div>
+              </form>
+            )}
+            {data.skills.length === 0 && !creatingSkill ? (
+              <p className="px-2 text-xs text-muted-foreground">
+                Reusable procedures shared with crew.
+              </p>
+            ) : (
+              data.skills.map((skillName) => {
+                const active = selected.kind === "skill" && selected.name === skillName;
+                return (
+                  <button
+                    key={skillName}
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() => void openSkill(skillName)}
+                    className={`flex w-full items-center justify-between rounded-md px-2.5 py-1.5 text-left font-mono text-xs transition-colors ${
+                      active
+                        ? "bg-accent font-medium text-foreground"
+                        : "text-muted-foreground hover:bg-accent/60 hover:text-foreground"
+                    }`}
+                  >
+                    <span className="truncate">{skillName}</span>
+                    {isSkillDirty(skillName) && (
+                      <span className="size-1.5 rounded-full bg-foreground" aria-label="Unsaved" />
+                    )}
+                  </button>
+                );
+              })
+            )}
+          </div>
+        </aside>
+
+        <div className="min-w-0">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="min-w-0">
+              <div className="font-mono text-sm font-medium text-foreground">
+                {openInDocsRelPath}
+              </div>
+              <p className="mt-0.5 text-xs text-muted-foreground">
+                {selected.kind === "doc"
+                  ? DOCS_FILES.find((f) => f.name === selected.file)?.hint
+                  : "Loaded on demand by this Pilot and its crew threads."}
+              </p>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1.5">
+              {openInDocsHref ? (
+                <a href={openInDocsHref} className={SECONDARY_BUTTON}>
+                  <Icon name="ExternalLink" className="size-3.5" aria-hidden />
+                  Open in Docs
+                </a>
+              ) : vault.available ? (
+                <button
+                  type="button"
+                  disabled={connectingVault}
+                  onClick={() => void connectVault()}
+                  className={SECONDARY_BUTTON}
+                >
+                  <Icon name="FileText" className="size-3.5" aria-hidden />
+                  {connectingVault ? "Connecting…" : "Connect BB Docs"}
+                </button>
+              ) : null}
+
+              {selected.kind === "doc" && selected.file === "NOTES.md" && !editingNotes ? (
+                <>
+                  <button type="button" onClick={() => void load()} className={GHOST_BUTTON}>
+                    Reload
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void load();
+                      setEditingNotes(true);
+                    }}
+                    className={GHOST_BUTTON}
+                  >
+                    Edit manually
+                  </button>
+                </>
+              ) : (
+                <>
+                  {dirty ? (
+                    <button type="button" onClick={clearCurrentDraft} className={GHOST_BUTTON}>
+                      Discard
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void load(selected.kind === "skill" ? selected.name : undefined)
+                      }
+                      className={GHOST_BUTTON}
+                    >
+                      Reload
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => void save()}
+                    disabled={!dirty || saving}
+                    className={PRIMARY_BUTTON}
+                  >
+                    {saving ? "Saving…" : "Save"}
+                  </button>
+                </>
               )}
-            </button>
-          ))}
-        </div>
-        <div className="flex flex-wrap items-center gap-2">
-          {openInDocsHref ? (
-            <a href={openInDocsHref} className={SECONDARY_BUTTON}>
-              <Icon name="ExternalLink" className="size-3.5" aria-hidden />
-              Open in Docs
-            </a>
-          ) : vault.available ? (
-            <button
-              type="button"
-              disabled={connectingVault}
-              onClick={() => void connectVault()}
-              className={SECONDARY_BUTTON}
-            >
-              <Icon name="FileText" className="size-3.5" aria-hidden />
-              {connectingVault ? "Connecting…" : "Connect BB Docs"}
-            </button>
-          ) : null}
-          {dirty ? (
-            <button type="button" onClick={() => clearDraft(file)} className={GHOST_BUTTON}>
-              Discard changes
-            </button>
+
+              {selected.kind === "skill" && (
+                <button
+                  type="button"
+                  disabled={saving}
+                  onClick={() => void removeSkill(selected.name)}
+                  className={GHOST_BUTTON}
+                >
+                  Delete
+                </button>
+              )}
+            </div>
+          </div>
+
+          {error && <p className="mt-2 text-sm text-destructive">{error}</p>}
+
+          {loadingSkill ? (
+            <div className="mt-3 h-64 animate-pulse rounded-lg bg-muted/60" />
+          ) : isReadOnlyNotes ? (
+            <pre className="mt-3 max-h-[480px] overflow-auto whitespace-pre-wrap rounded-lg border border-border bg-muted/25 p-4 font-mono text-xs leading-relaxed text-foreground">
+              {content || "No notes yet — the Pilot updates NOTES.md as it works."}
+            </pre>
           ) : (
-            <button type="button" onClick={() => void load()} className={GHOST_BUTTON}>
-              Reload
-            </button>
+            <textarea
+              aria-label={selected.kind === "doc" ? selected.file : selected.name}
+              value={content}
+              onChange={(e) => {
+                const next = e.target.value;
+                if (selected.kind === "doc") {
+                  setDocDrafts((prev) => ({ ...prev, [selected.file]: next }));
+                } else {
+                  setSkillDrafts((prev) => ({ ...prev, [selected.name]: next }));
+                }
+              }}
+              disabled={saving}
+              spellCheck={false}
+              rows={20}
+              className={`${TEXTAREA} mt-3 min-h-64 resize-y p-4 font-mono text-xs leading-relaxed`}
+            />
           )}
-          <button
-            type="button"
-            onClick={() => void save()}
-            disabled={!dirty || saving}
-            className={PRIMARY_BUTTON}
-          >
-            {saving ? "Saving…" : "Save"}
-          </button>
         </div>
       </div>
 
-      <p className="mt-3 text-sm text-muted-foreground">
-        {DOCS_FILES.find((f) => f.name === file)?.hint}
-      </p>
-      {error && <p className="mt-2 text-sm text-destructive">{error}</p>}
-      <textarea
-        aria-label={file}
-        value={content}
-        onChange={(e) => setDrafts((prev) => ({ ...prev, [file]: e.target.value }))}
-        disabled={saving}
-        spellCheck={false}
-        rows={20}
-        className={`${TEXTAREA} mt-3 min-h-64 resize-y p-4 font-mono text-xs leading-relaxed`}
+      <DocsFolder
+        title="Crew reports"
+        files={data.reports}
+        empty="Crew threads save structured reports here so the Pilot stays thin."
+        vaultId={vault.connected ? vault.vaultId : null}
+        pilotDocs={pilot.docs}
+        subdir="reports"
       />
 
-      <div className="mt-8 grid gap-6 @lg:grid-cols-2">
-        <DocsFolder
-          title="Reports"
-          files={data.reports}
-          empty="No reports yet."
-          vaultId={vault.connected ? vault.vaultId : null}
-          pilotDocs={pilot.docs}
-          subdir="reports"
-        />
-        <DocsFolder
-          title="Skills"
-          files={data.skills}
-          empty="No Pilot-specific skills yet."
-          vaultId={vault.connected ? vault.vaultId : null}
-          pilotDocs={pilot.docs}
-          subdir="skills"
-        />
-      </div>
-      <p className="mt-8 break-all text-xs text-muted-foreground">
+      <p className="break-all text-xs text-muted-foreground">
         Stored in{" "}
         <span className="font-mono">{formatDocsPath(pilot.docsDir, docsRoot, pilot.docs)}</span>
         {vault.connected && vault.vaultName ? (

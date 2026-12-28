@@ -2,6 +2,16 @@
 
 All notable changes to `bb-pilot` are documented in this file.
 
+## [0.5.0] - 2026-12-28
+
+### Added
+- **Zero-turn Pilot creation (Draft Pilot Room):** creating a Pilot sets identity + runtime (icon, name, projects, agent, model, permissions) and opens a quiet empty Pilot room powered by BB's native `experimental_NewThreadComposer` — zero fake kickoff messages, zero LLM turns spent until you send your first real message. Draft Pilots also appear in the Pilots sidebar with a `New` badge until started.
+- **Native above-composer Live Crew & `Needs you` strip:** uses BB's `experimental_threadContextSegment` slot directly above the Pilot's composer to surface blocked crew threads (`hasPendingInteraction` / errored) and clickable running crew pills that open live in the side panel.
+- **Prioritized Crew side-panel launcher:** groups crew into **Needs you** (with exact pending interaction/error reason), **In progress**, and **Idle**.
+- **Context Health + 1-click Fresh Session Rollover (`rolloverPilot` & `bb pilot rollover`):** shows live `contextWindowUsage` from BB's `experimental_headState` in the Pilot header and lets you roll a long-lived Pilot into a fresh session with updated `PILOT.md`/`NOTES.md`, all active crew reparented (`parentThreadId`), and the old session cleanly archived to history.
+- **Capy-style in-place Instructions & Skills editor:** split Instructions view in Pilot Docs with in-place editing for `PILOT.md`, `CREW.md`, and `skills/<name>/SKILL.md` (create/edit/delete), while `NOTES.md` renders as a clean Pilot-owned live view with an optional `"Edit manually"` unlock.
+- **Self-updating Pilot (`bb pilot update`):** Pilots can update their own one-line description (`bb pilot update --description "..."`) and capture standing rules in `PILOT.md`/`CREW.md` and plans in `NOTES.md`, backed by a live Active Crew & Recent Reports digest injected on session start.
+
 ## [0.4.2] - 2026-12-28
 
 ### Fixed
