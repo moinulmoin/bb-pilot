@@ -18,6 +18,7 @@ import {
   useRealtime,
   useRpc,
 } from "@get-bb/plugin-sdk/app";
+import { toast } from "sonner";
 import type { PilotStatePayload, PilotSummary, ProjectSummary, rpcContract } from "../../server.js";
 import { parsePilotIcon } from "../icon.js";
 import { PilotGlyphArt, findPilotGlyph } from "./glyphs.js";
@@ -43,6 +44,8 @@ const PROPERTY_TRIGGER =
 const OPTION_ROW =
   "flex cursor-default items-center gap-2 rounded-md px-2 py-1.5 text-sm text-foreground data-active:bg-accent";
 const PROPERTY_POPOVER_WIDTH = 280;
+/** Wider than the other property popovers, to fit folder paths. */
+const PROJECTS_POPOVER_WIDTH = 340;
 
 export function errorMessage(err: unknown, fallback: string): string {
   return err instanceof Error && err.message ? err.message : fallback;
@@ -769,13 +772,79 @@ function toggleProject(value: OwnedProjectsValue, id: string): OwnedProjectsValu
   };
 }
 
+interface ProjectFolders {
+  /** Known projects, including ones added here that `projects` does not list yet. */
+  allProjects: readonly ProjectSummary[];
+  /** Attaches the project for a folder, creating it in bb first when needed. */
+  attachFolder: (path: string) => Promise<ProjectSummary | null>;
+  /** Attaches a folder chosen in the system's own folder dialog. */
+  chooseFolder: () => Promise<void>;
+  choosingFolder: boolean;
+}
+
+function useProjectFolders({ projects, value, onChange }: OwnedProjectsProps): ProjectFolders {
+  const rpc = useRpc<typeof rpcContract>();
+  const [extraProjects, setExtraProjects] = useState<ProjectSummary[]>([]);
+  const [choosingFolder, setChoosingFolder] = useState(false);
+  const mounted = useRef(false);
+  // Adding a folder can take minutes in the system dialog, and the selection may change meanwhile.
+  const latest = useRef({ value, onChange });
+
+  useLayoutEffect(() => {
+    latest.current = { value, onChange };
+  });
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+
+  const allProjects = useMemo(() => {
+    const known = new Set(projects.map((p) => p.id));
+    return [...projects, ...extraProjects.filter((p) => !known.has(p.id))];
+  }, [projects, extraProjects]);
+
+  const attachFolder = async (path: string): Promise<ProjectSummary | null> => {
+    try {
+      const { project, created } = await rpc.call("ensureProjectFromPath", { path });
+      setExtraProjects((prev) => [...prev.filter((p) => p.id !== project.id), project]);
+      const current = latest.current;
+      if (!current.value.projectIds.includes(project.id)) {
+        current.onChange(toggleProject(current.value, project.id));
+      }
+      if (created) toast.success(`Added project ${project.name}`);
+      return project;
+    } catch (err) {
+      toast.error(errorMessage(err, "Could not add that folder."));
+      return null;
+    }
+  };
+
+  const chooseFolder = async () => {
+    setChoosingFolder(true);
+    try {
+      const { path } = await rpc.call("pickProjectFolder", null);
+      // Nothing to attach it to once the form is gone.
+      if (path && mounted.current) await attachFolder(path);
+    } catch (err) {
+      toast.error(errorMessage(err, "Could not open folder picker."));
+    } finally {
+      setChoosingFolder(false);
+    }
+  };
+
+  return { allProjects, attachFolder, chooseFolder, choosingFolder };
+}
+
 /** Compact property row for a Pilot's projects; several projects also show as chips below it. */
 export function ProjectsProperty({ projects, value, onChange }: OwnedProjectsProps) {
   const id = useId();
   const triggerRef = useRef<HTMLButtonElement | null>(null);
   const [open, setOpen] = useState(false);
+  const folders = useProjectFolders({ projects, value, onChange });
   const { projectIds, defaultProjectId } = value;
-  const names = new Map(projects.map((p) => [p.id, p.name]));
+  const names = new Map(folders.allProjects.map((p) => [p.id, p.name]));
 
   return (
     <div role="group" aria-labelledby={`${id}-label`}>
@@ -786,21 +855,20 @@ export function ProjectsProperty({ projects, value, onChange }: OwnedProjectsPro
         <button
           ref={triggerRef}
           type="button"
-          disabled={projects.length === 0}
           aria-haspopup="listbox"
           aria-expanded={open}
           onClick={() => setOpen(!open)}
           className={PROPERTY_TRIGGER}
         >
           <Icon name="Folder" className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
-          {defaultProjectId ? (
+          {folders.choosingFolder ? (
+            <span className="truncate text-muted-foreground">Choosing folder…</span>
+          ) : defaultProjectId ? (
             <span className="truncate">{names.get(defaultProjectId) ?? defaultProjectId}</span>
           ) : (
-            <span className="truncate text-muted-foreground">
-              {projects.length === 0 ? "bb has no projects yet" : "Choose a project"}
-            </span>
+            <span className="truncate text-muted-foreground">Choose a project</span>
           )}
-          {projectIds.length > 1 && (
+          {projectIds.length > 1 && !folders.choosingFolder && (
             <span className="shrink-0 text-muted-foreground">+{projectIds.length - 1}</span>
           )}
           <Icon
@@ -813,10 +881,15 @@ export function ProjectsProperty({ projects, value, onChange }: OwnedProjectsPro
           <FloatingPopover
             anchorRef={triggerRef}
             onClose={() => setOpen(false)}
-            width={PROPERTY_POPOVER_WIDTH}
+            width={PROJECTS_POPOVER_WIDTH}
             align="end"
           >
-            <ProjectMenu projects={projects} value={value} onChange={onChange} />
+            <ProjectMenu
+              folders={folders}
+              value={value}
+              onChange={onChange}
+              onClose={() => setOpen(false)}
+            />
           </FloatingPopover>
         )}
       </div>
@@ -873,8 +946,9 @@ export function OwnedProjectsPicker({ projects, value, onChange }: OwnedProjects
   const id = useId();
   const headerRef = useRef<HTMLDivElement | null>(null);
   const [open, setOpen] = useState(false);
-  const byId = useMemo(() => new Map(projects.map((p) => [p.id, p])), [projects]);
-  const hasMore = projects.some((p) => !value.projectIds.includes(p.id));
+  const folders = useProjectFolders({ projects, value, onChange });
+  const { allProjects, choosingFolder } = folders;
+  const byId = useMemo(() => new Map(allProjects.map((p) => [p.id, p])), [allProjects]);
 
   return (
     <div
@@ -886,7 +960,7 @@ export function OwnedProjectsPicker({ projects, value, onChange }: OwnedProjects
         <span id={`${id}-label`} className={FIELD_LABEL}>
           Projects
         </span>
-        {value.projectIds.length > 0 && (hasMore || open) && (
+        {value.projectIds.length > 0 && (
           <button
             type="button"
             aria-haspopup="listbox"
@@ -895,7 +969,7 @@ export function OwnedProjectsPicker({ projects, value, onChange }: OwnedProjects
             className={`${GHOST_BUTTON} -my-1 -mr-2`}
           >
             <Icon name="Plus" className="size-3.5" aria-hidden />
-            Add project
+            {choosingFolder ? "Choosing folder…" : "Add project"}
           </button>
         )}
       </div>
@@ -903,14 +977,13 @@ export function OwnedProjectsPicker({ projects, value, onChange }: OwnedProjects
       {value.projectIds.length === 0 ? (
         <button
           type="button"
-          disabled={!hasMore}
           aria-haspopup="listbox"
           aria-expanded={open}
           onClick={() => setOpen(true)}
           className={`${CONTROL} flex h-9 items-center gap-2 px-3 text-left text-muted-foreground`}
         >
           <Icon name="Folder" className="size-3.5 shrink-0" aria-hidden />
-          {hasMore ? "Click to attach a project…" : "bb has no projects yet"}
+          {choosingFolder ? "Choosing folder…" : "Click to attach a project…"}
         </button>
       ) : (
         <ul className="divide-y divide-border/60 rounded-lg border border-border bg-background">
@@ -971,35 +1044,163 @@ export function OwnedProjectsPicker({ projects, value, onChange }: OwnedProjects
 
       {open && (
         <FloatingPopover anchorRef={headerRef} onClose={() => setOpen(false)}>
-          <ProjectMenu projects={projects} value={value} onChange={onChange} showPaths />
+          <ProjectMenu
+            folders={folders}
+            value={value}
+            onChange={onChange}
+            onClose={() => setOpen(false)}
+            showPaths
+          />
         </FloatingPopover>
       )}
     </div>
   );
 }
 
-/** Searchable list that attaches and detaches projects in place. */
+interface FolderRow {
+  name: string;
+  path: string;
+  projectId: string | null;
+  /** The folder being browsed, rather than one inside it. */
+  isCurrent: boolean;
+}
+
+interface FolderListing {
+  /** The text these rows answer; they are out of date once it changes. */
+  query: string;
+  rows: FolderRow[];
+  error: string | null;
+}
+
+const PATH_DEBOUNCE_MS = 100;
+/** Keeps the folders in view below projects that also match a typed path. */
+const MAX_PROJECTS_ABOVE_FOLDERS = 3;
+const MENU_SECTION =
+  "flex items-center gap-1.5 px-2 pb-1 pt-1.5 text-[11px] font-medium uppercase tracking-wide text-muted-foreground";
+
+/** Lists the folders on disk that complete `path`, or nothing while it is null. */
+function useFolderListing(path: string | null) {
+  const rpc = useRpc<typeof rpcContract>();
+  const [listing, setListing] = useState<FolderListing | null>(null);
+
+  useEffect(() => {
+    if (path === null) return;
+    let cancelled = false;
+    const load = async () => {
+      let next: FolderListing;
+      try {
+        const res = await rpc.call("listHostDirectory", { query: path });
+        const rows: FolderRow[] = res.folders.map((f) => ({ ...f, isCurrent: false }));
+        const { exactDirPath } = res;
+        if (exactDirPath && !rows.some((r) => r.path === exactDirPath)) {
+          rows.unshift({
+            name: exactDirPath.slice(exactDirPath.lastIndexOf("/") + 1),
+            path: exactDirPath,
+            projectId: res.exactProjectId,
+            isCurrent: true,
+          });
+        }
+        next = { query: path, rows, error: null };
+      } catch (err) {
+        next = { query: path, rows: [], error: errorMessage(err, "Could not list folders.") };
+      }
+      if (!cancelled) setListing(next);
+    };
+    const timer = setTimeout(() => void load(), PATH_DEBOUNCE_MS);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [rpc, path]);
+
+  return { listing: path === null ? null : listing, setListing };
+}
+
+/**
+ * Searchable list that attaches and detaches projects in place. Typing a path browses folders
+ * on disk instead, which become bb projects once attached.
+ */
 function ProjectMenu({
-  projects,
+  folders: { allProjects, attachFolder, chooseFolder, choosingFolder },
   value,
   onChange,
+  onClose,
   showPaths = false,
-}: OwnedProjectsProps & {
+}: Omit<OwnedProjectsProps, "projects"> & {
+  folders: ProjectFolders;
+  onClose: () => void;
   /** Otherwise paths show only while searching, when they explain a match. */
   showPaths?: boolean;
 }) {
   const id = useId();
+  const inputRef = useRef<HTMLInputElement | null>(null);
   const [query, setQuery] = useState("");
-  const [active, setActive] = useState(0);
+  /** Row the user moved to; null leaves the best match active. */
+  const [moved, setMoved] = useState<number | null>(null);
+  const [addingPath, setAddingPath] = useState<string | null>(null);
 
-  const q = query.trim().toLowerCase();
-  const matches = q
-    ? projects.filter((p) =>
+  const trimmed = query.trim();
+  const isPath = trimmed.startsWith("/") || trimmed.startsWith("~");
+  const { listing, setListing } = useFolderListing(isPath ? trimmed : null);
+  // Earlier rows stay visible while newer ones load, but cannot be chosen.
+  const loading = isPath && listing?.query !== trimmed;
+  const folderRows = listing?.rows ?? [];
+
+  const q = trimmed.toLowerCase();
+  let matches = q
+    ? allProjects.filter((p) =>
         [p.name, p.path, p.path && shortenHome(p.path)].some((text) =>
           text?.toLowerCase().includes(q),
         ),
       )
-    : projects;
+    : allProjects;
+  if (isPath) {
+    const listed = new Set(folderRows.map((r) => r.projectId));
+    matches = matches.filter((p) => !listed.has(p.id)).slice(0, MAX_PROJECTS_ABOVE_FOLDERS);
+  }
+
+  const rowCount = matches.length + folderRows.length;
+  const active = moved ?? (folderRows.length > 0 ? matches.length : loading ? -1 : 0);
+  const activeFolder = loading ? undefined : folderRows[active - matches.length];
+
+  // Results arrive after the typing that asked for them, so a row chosen before is meaningless.
+  useLayoutEffect(() => {
+    setMoved(null);
+    document.getElementById(`${id}-list`)?.scrollTo({ top: 0 });
+  }, [id, listing?.query]);
+
+  const search = (text: string) => {
+    setQuery(text);
+    setMoved(null);
+  };
+
+  const browse = (path: string) => {
+    search(`${path}/`);
+    // Browsers keep showing the start of a long value set from code.
+    requestAnimationFrame(() => {
+      const input = inputRef.current;
+      if (input) input.scrollLeft = input.scrollWidth;
+    });
+  };
+
+  const chooseFolderRow = async (row: FolderRow) => {
+    if (loading || addingPath !== null) return;
+    if (row.projectId && allProjects.some((p) => p.id === row.projectId)) {
+      onChange(toggleProject(value, row.projectId));
+      return;
+    }
+    setAddingPath(row.path);
+    const project = await attachFolder(row.path);
+    setAddingPath(null);
+    if (!project) return;
+    setListing(
+      (prev) =>
+        prev && {
+          ...prev,
+          rows: prev.rows.map((r) => (r.path === row.path ? { ...r, projectId: project.id } : r)),
+        },
+    );
+  };
 
   const handleKeyDown = (e: ReactKeyboardEvent) => {
     if (e.nativeEvent.isComposing) return;
@@ -1008,12 +1209,17 @@ function ProjectMenu({
       e.preventDefault();
       const match = matches[active];
       if (match) onChange(toggleProject(value, match.id));
+      else if (activeFolder) void chooseFolderRow(activeFolder);
+    } else if (e.key === "Tab" && !e.shiftKey && (loading || activeFolder)) {
+      // Completes the path; focus must not leave the field while a completion is on its way.
+      e.preventDefault();
+      if (activeFolder && !activeFolder.isCurrent) browse(activeFolder.path);
     } else if (e.key === "ArrowDown" || e.key === "ArrowUp") {
       e.preventDefault();
-      if (matches.length === 0) return;
-      const step = e.key === "ArrowDown" ? 1 : -1;
-      const next = (active + step + matches.length) % matches.length;
-      setActive(next);
+      if (rowCount === 0) return;
+      const next =
+        e.key === "ArrowDown" ? (active + 1) % rowCount : active <= 0 ? rowCount - 1 : active - 1;
+      setMoved(next);
       document.getElementById(`${id}-${next}`)?.scrollIntoView({ block: "nearest" });
     }
   };
@@ -1023,21 +1229,23 @@ function ProjectMenu({
       <div className="flex items-center gap-2 border-b border-border/60 px-3">
         <Icon name="Search" className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
         <input
+          ref={inputRef}
           type="text"
           data-autofocus
           role="combobox"
-          aria-label="Search projects"
+          aria-label="Search projects or type a path"
           aria-expanded="true"
           aria-autocomplete="list"
           aria-controls={`${id}-list`}
-          aria-activedescendant={matches[active] ? `${id}-${active}` : undefined}
+          aria-activedescendant={active >= 0 && active < rowCount ? `${id}-${active}` : undefined}
           value={query}
-          onChange={(e) => {
-            setQuery(e.target.value);
-            setActive(0);
-          }}
+          onChange={(e) => search(e.target.value)}
           onKeyDown={handleKeyDown}
-          placeholder="Search projects"
+          placeholder="Search projects or type a path…"
+          maxLength={1024}
+          spellCheck={false}
+          autoCapitalize="off"
+          autoCorrect="off"
           className="h-9 min-w-0 flex-1 bg-transparent text-sm text-foreground outline-none placeholder:text-subtle-foreground"
         />
       </div>
@@ -1049,8 +1257,13 @@ function ProjectMenu({
         tabIndex={-1}
         // Keeps focus in the search field.
         onMouseDown={(e) => e.preventDefault()}
-        className="max-h-56 overflow-y-auto p-1"
+        className={`${isPath ? "max-h-72" : "max-h-56"} overflow-y-auto p-1`}
       >
+        {isPath && matches.length > 0 && (
+          <li role="presentation" className={MENU_SECTION}>
+            Projects
+          </li>
+        )}
         {matches.map((project, index) => {
           const attached = value.projectIds.includes(project.id);
           const path = project.path ? shortenHome(project.path) : "No local folder";
@@ -1062,7 +1275,7 @@ function ProjectMenu({
               aria-selected={attached}
               data-active={index === active || undefined}
               title={path}
-              onMouseMove={() => setActive(index)}
+              onMouseMove={() => setMoved(index)}
               onClick={() => onChange(toggleProject(value, project.id))}
               className={OPTION_ROW}
             >
@@ -1086,10 +1299,89 @@ function ProjectMenu({
             </li>
           );
         })}
-        {matches.length === 0 && (
-          <li className="px-2 py-1.5 text-sm text-muted-foreground">No matching projects.</li>
+        {isPath && (
+          <li role="presentation" className={MENU_SECTION}>
+            Folders
+            {loading && <Icon name="Spinner" className="size-3 animate-spin" aria-hidden />}
+          </li>
+        )}
+        {folderRows.map((row, folderIndex) => {
+          const index = matches.length + folderIndex;
+          const attached = row.projectId !== null && value.projectIds.includes(row.projectId);
+          return (
+            <li
+              key={row.path}
+              id={`${id}-${index}`}
+              role="option"
+              aria-selected={attached}
+              aria-disabled={loading || undefined}
+              data-active={index === active || undefined}
+              title={row.path}
+              onMouseMove={() => setMoved(index)}
+              onClick={() => void chooseFolderRow(row)}
+              className={`${OPTION_ROW} transition-opacity ${loading ? "opacity-60" : ""}`}
+            >
+              <Icon name="Folder" className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
+              <span className="min-w-0 flex-1">
+                <span className="block truncate">{row.name}</span>
+                <span className="block truncate font-mono text-xs text-muted-foreground">
+                  {shortenHome(row.path)}
+                </span>
+              </span>
+              {addingPath === row.path ? (
+                <Icon
+                  name="Spinner"
+                  className="size-3.5 shrink-0 animate-spin text-muted-foreground"
+                  aria-label="Adding project"
+                />
+              ) : (
+                attached && <Icon name="Check" className="size-3.5 shrink-0" aria-hidden />
+              )}
+              {!row.isCurrent && (
+                <button
+                  type="button"
+                  // Tab in the search field does the same.
+                  tabIndex={-1}
+                  title="Open folder"
+                  aria-label={`Browse inside ${row.name}`}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    browse(row.path);
+                  }}
+                  className="-my-1 -mr-1 inline-flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-foreground/10 hover:text-foreground"
+                >
+                  <Icon name="ChevronRight" className="size-3.5" aria-hidden />
+                </button>
+              )}
+            </li>
+          );
+        })}
+        {(isPath ? folderRows : matches).length === 0 && !loading && (
+          <li className="px-2 py-1.5 text-sm text-muted-foreground">
+            {listing?.error ??
+              (isPath
+                ? "No matching folders."
+                : q
+                  ? "No matching projects."
+                  : "No projects yet. Type a path or choose a folder.")}
+          </li>
         )}
       </ul>
+      <div className="border-t border-border/60 p-1">
+        <button
+          type="button"
+          disabled={choosingFolder}
+          onClick={() => {
+            // The system dialog takes focus, which would leave this popover open behind it.
+            onClose();
+            void chooseFolder();
+          }}
+          className={`${OPTION_ROW} w-full text-left transition-colors hover:bg-accent focus-visible:bg-accent focus-visible:outline-none disabled:pointer-events-none disabled:opacity-50`}
+        >
+          <Icon name="FolderPlus" className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
+          Choose folder…
+        </button>
+      </div>
     </>
   );
 }

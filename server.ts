@@ -1,4 +1,7 @@
 import { existsSync } from "node:fs";
+import { readdir, stat } from "node:fs/promises";
+import { homedir } from "node:os";
+import { basename, join } from "node:path";
 import {
   PluginCliError,
   cliCommand,
@@ -28,6 +31,7 @@ const PILOT_INDEX_KV_KEY = "pilot-threads-v1";
 const PILOT_ICON_KV_PREFIX = "pilot-icon-v1:";
 const MAX_OWNED_PROJECTS = 50;
 const THREAD_PAGE_SIZE = 200;
+const MAX_FOLDER_SUGGESTIONS = 30;
 const MAX_LOOSE_THREADS_PER_PROJECT = 100;
 
 interface OwnedProjects {
@@ -90,6 +94,55 @@ interface ProjectInfo {
   name: string;
   path: string | null;
   defaultHostId: string | null;
+}
+
+/** The parts of a bb project that Pilot reads. */
+interface BbProject {
+  id: string;
+  name: string;
+  sources: ReadonlyArray<{ hostId: string | null; isDefault: boolean; path?: string | null }>;
+}
+
+function toProjectInfo(project: BbProject): ProjectInfo {
+  const source = project.sources.find((s) => s.isDefault) ?? project.sources[0];
+  return {
+    id: project.id,
+    name: project.name,
+    defaultHostId: source?.hostId ?? null,
+    path: source?.path ?? null,
+  };
+}
+
+/** Drops trailing slashes, so that one folder always compares equal. */
+function normalizeFolderPath(path: string): string {
+  return path.replace(/(?<=.)\/+$/u, "");
+}
+
+/** Projects with a folder on `hostId`, keyed by that folder. */
+function projectIdsByPath(projects: readonly BbProject[], hostId: string): Map<string, string> {
+  const ids = new Map<string, string>();
+  for (const project of projects) {
+    for (const source of project.sources) {
+      if (source.hostId !== hostId || !source.path) continue;
+      const path = normalizeFolderPath(source.path);
+      if (!ids.has(path)) ids.set(path, project.id);
+    }
+  }
+  return ids;
+}
+
+async function listHiddenFolders(directory: string): Promise<Array<{ name: string; path: string }>> {
+  const dirents = await readdir(directory, { withFileTypes: true }).catch(() => []);
+  const folders = await Promise.all(
+    dirents
+      .filter((d) => d.name.startsWith("."))
+      .map(async ({ name }) => {
+        const path = join(directory, name);
+        const info = await stat(path).catch(() => null);
+        return info?.isDirectory() ? [{ name, path }] : [];
+      }),
+  );
+  return folders.flat().sort((a, b) => a.name.localeCompare(b.name));
 }
 
 /** Builds a consistent project set, reading single-project values that only have `projectId`. */
@@ -237,6 +290,34 @@ export const rpcContract = defineRpcContract({
   getState: {
     input: z.null(),
     output: getStateOutputSchema,
+  },
+  listHostDirectory: {
+    input: z.object({ query: z.string().max(1024) }).strict(),
+    output: z.object({
+      baseDir: z.string(),
+      exactDirPath: z.string().nullable(),
+      exactProjectId: z.string().nullable(),
+      folders: z.array(
+        z.object({
+          name: z.string(),
+          path: z.string(),
+          projectId: z.string().nullable(),
+        }),
+      ),
+    }),
+  },
+  pickProjectFolder: {
+    input: z.null(),
+    output: z.object({ path: z.string().nullable() }),
+  },
+  ensureProjectFromPath: {
+    input: z
+      .object({
+        path: z.string().min(1).max(1024),
+        name: z.string().max(120).optional(),
+      })
+      .strict(),
+    output: z.object({ project: projectSummarySchema, created: z.boolean() }),
   },
   getThreadContext: {
     input: z.object({ threadId: z.string().min(1) }).strict(),
@@ -574,18 +655,111 @@ export default async function plugin(bb: BbPluginApi) {
   const projectCache = new Map<string, ProjectInfo>();
 
   async function refreshProjects(): Promise<ProjectInfo[]> {
-    const projects = (await bb.sdk.projects.list({ includePersonal: true })).map((p) => {
-      const source = p.sources.find((s) => s.isDefault) ?? p.sources[0];
-      return {
-        id: p.id,
-        name: p.name,
-        defaultHostId: source?.hostId ?? null,
-        path: source && "path" in source && typeof source.path === "string" ? source.path : null,
-      };
-    });
+    const projects = (await bb.sdk.projects.list({ includePersonal: true })).map(toProjectInfo);
     projectCache.clear();
     for (const project of projects) projectCache.set(project.id, project);
     return projects;
+  }
+
+  async function resolveLocalHostId(): Promise<string> {
+    const { primaryHostId } = await bb.sdk.system.config();
+    if (primaryHostId) return primaryHostId;
+    const connected = (await bb.sdk.hosts.list()).find((h) => h.status === "connected");
+    if (!connected) throw new Error("No connected machine to browse for folders.");
+    return connected.id;
+  }
+
+  /** Completes a partly typed path: lists its parent folder, narrowed to the last segment. */
+  async function listHostDirectoryCore(query: string) {
+    const typed = query.trim();
+    const expanded = typed === "~" ? homedir() : typed;
+    const split = expanded.lastIndexOf("/") + 1;
+    const prefix = expanded.slice(split);
+    const none = { baseDir: "", exactDirPath: null, exactProjectId: null, folders: [] };
+    // "~name" is another user's home, which is not supported.
+    if (!expanded.startsWith("/") && !expanded.startsWith("~/")) return none;
+    const baseDir = normalizeFolderPath(expandHome(expanded.slice(0, split)));
+
+    const hostId = await resolveLocalHostId();
+    const [listing, projects] = await Promise.all([
+      // Half-typed paths often do not exist yet.
+      bb.sdk.hosts.directory({ hostId, path: baseDir }).catch(() => null),
+      bb.sdk.projects.list({ includePersonal: true }),
+    ]);
+    if (!listing) return { ...none, baseDir };
+
+    const projectIds = projectIdsByPath(projects, hostId);
+    // bb leaves hidden folders out of its listing.
+    const entries = prefix.startsWith(".")
+      ? await listHiddenFolders(listing.directory)
+      : listing.entries.filter((e) => e.kind === "directory" && !e.name.startsWith("."));
+
+    const wanted = prefix.toLowerCase();
+    // Best match first: same name, then same start, then anywhere in the name.
+    const rank = (name: string): number => {
+      if (name === prefix) return 0;
+      const index = name.toLowerCase().indexOf(wanted);
+      return index < 0 ? -1 : index === 0 ? 1 : 2;
+    };
+    const folders = entries
+      .map((entry) => ({ entry, rank: rank(entry.name) }))
+      .filter((match) => match.rank >= 0)
+      .sort((a, b) => a.rank - b.rank)
+      .slice(0, MAX_FOLDER_SUGGESTIONS)
+      .map(({ entry: { name, path } }) => ({
+        name,
+        path,
+        // bb lists real paths; a project may be registered under a symlink instead.
+        projectId: projectIds.get(path) ?? projectIds.get(join(baseDir, name)) ?? null,
+      }));
+
+    const { directory } = listing;
+    let exact: { path: string; projectId: string | null } | undefined;
+    if (prefix) {
+      exact = folders.find((f) => f.name === prefix);
+    } else if (directory !== "/") {
+      // The disk root is never offered, so that "/" and Enter cannot turn it into a project.
+      const projectId = projectIds.get(directory) ?? projectIds.get(baseDir) ?? null;
+      exact = { path: directory, projectId };
+    }
+    return {
+      baseDir,
+      exactDirPath: exact?.path ?? null,
+      exactProjectId: exact?.projectId ?? null,
+      folders,
+    };
+  }
+
+  /** Returns the bb project for a folder on this machine, creating it when there is none. */
+  async function ensureProjectFromPathCore(rawPath: string, rawName?: string) {
+    const typed = rawPath.trim();
+    if (!typed.startsWith("/") && typed !== "~" && !typed.startsWith("~/")) {
+      throw new Error(`Enter a full folder path, such as ~/${typed}`);
+    }
+    const path = normalizeFolderPath(expandHome(typed));
+    const hostId = await resolveLocalHostId();
+    const projects = await bb.sdk.projects.list({ includePersonal: true });
+    const projectIds = projectIdsByPath(projects, hostId);
+
+    let existingId = projectIds.get(path);
+    if (!existingId) {
+      const listing = await bb.sdk.hosts.directory({ hostId, path }).catch(() => null);
+      if (!listing) throw new Error(`Folder not found: ${path}`);
+      // The same folder may already be a project under its real path rather than a symlink.
+      existingId = projectIds.get(normalizeFolderPath(listing.directory));
+    }
+    const existing = projects.find((p) => p.id === existingId);
+    if (existing) return { project: toProjectInfo(existing), created: false };
+
+    const created = toProjectInfo(
+      await bb.sdk.projects.create({
+        name: rawName?.trim() || basename(path) || "Project",
+        source: { type: "local_path", hostId, path },
+      }),
+    );
+    projectCache.set(created.id, created);
+    bb.realtime.publish("pilots:changed", { reason: "project-created" });
+    return { project: { ...created, path: created.path ?? path }, created: true };
   }
 
   function refreshProjectsInBackground(): void {
@@ -1355,6 +1529,17 @@ export default async function plugin(bb: BbPluginApi) {
   bb.rpc.register(rpcContract, {
     async getState() {
       return getFullState();
+    },
+    async listHostDirectory({ query }) {
+      return listHostDirectoryCore(query);
+    },
+    async pickProjectFolder() {
+      const hostId = await resolveLocalHostId();
+      const { path } = await bb.sdk.hosts.pickFolder({ hostId, clientHostId: hostId });
+      return { path };
+    },
+    async ensureProjectFromPath({ path, name }) {
+      return ensureProjectFromPathCore(path, name);
     },
     async getThreadContext({ threadId }) {
       const rec = pilotIndex.get(threadId);

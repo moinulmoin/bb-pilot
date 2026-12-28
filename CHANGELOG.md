@@ -2,6 +2,12 @@
 
 All notable changes to `bb-pilot` are documented in this file.
 
+## [0.3.3] - 2026-12-28
+
+### Added
+- **Live filesystem path autocomplete in Projects picker:** typing a path starting with `/` or `~` (e.g. `/Volumes/1tb` or `~/dev`) browses real directories on disk; press `Tab` or click `›` to drill deeper, and press `Enter` or click a folder to register it as a bb project and attach it immediately.
+- **Native Finder folder picker (`Choose folder…`):** pinned at the bottom of the Projects popover in both New Pilot and Pilot Settings to pick any local folder via Finder and attach it right away.
+
 ## [0.3.2] - 2026-12-28
 
 ### Changed
