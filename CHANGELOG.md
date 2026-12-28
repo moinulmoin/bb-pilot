@@ -2,6 +2,11 @@
 
 All notable changes to `bb-pilot` are documented in this file.
 
+## [0.4.1] - 2026-12-28
+
+### Fixed
+- **Pilots section `+` tooltip:** rewrote BB's Radix tooltip portal text synchronously from `"New thread in Pilots section"` to **`"New Pilot"`** when hovering the Pilots section header `+` button.
+
 ## [0.4.0] - 2026-12-28
 
 ### Added

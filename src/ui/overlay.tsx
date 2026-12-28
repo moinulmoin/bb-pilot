@@ -10,11 +10,13 @@ import {
 } from "./shared.js";
 
 const CREATE_BUTTON_ATTR = "data-bb-pilot-create-btn";
-const CREATE_BUTTON_LABEL = "Create Pilot";
+const CREATE_BUTTON_LABEL = "New Pilot";
+const TOOLTIP_SELECTOR = '[data-radix-popper-content-wrapper], [role="tooltip"]';
 
 /**
  * bb's sidebar offers no hook for a section's "+" button, so this relabels the one on the
- * Pilots section and opens the Create Pilot modal instead of a blank thread.
+ * Pilots section (including its Radix tooltip portal) and opens the New Pilot modal instead
+ * of a blank thread.
  */
 function useSectionCreateButton(sectionName: string): void {
   useEffect(() => {
@@ -33,6 +35,24 @@ function useSectionCreateButton(sectionName: string): void {
     const isRelabelled = (el: Element) =>
       el.hasAttribute(CREATE_BUTTON_ATTR) && el.getAttribute("aria-label") === CREATE_BUTTON_LABEL;
 
+    const rewriteTooltipNode = (root: Node) => {
+      if (!(root instanceof Element)) return;
+      const targets = root.matches(TOOLTIP_SELECTOR)
+        ? [root]
+        : Array.from(root.querySelectorAll(TOOLTIP_SELECTOR));
+      for (const target of targets) {
+        const walker = document.createTreeWalker(target, NodeFilter.SHOW_TEXT);
+        let textNode = walker.nextNode();
+        while (textNode) {
+          const current = textNode.nodeValue?.trim().toLowerCase();
+          if (current && nativeLabels.has(current)) {
+            textNode.nodeValue = CREATE_BUTTON_LABEL;
+          }
+          textNode = walker.nextNode();
+        }
+      }
+    };
+
     const sweep = () => {
       for (const el of tagged.keys()) if (!el.isConnected) tagged.delete(el);
       for (const el of document.querySelectorAll(selector)) {
@@ -48,12 +68,23 @@ function useSectionCreateButton(sectionName: string): void {
           tagged.delete(el);
         }
       }
+      rewriteTooltipNode(document.body);
     };
 
     let frame = 0;
     const observer = new MutationObserver((records) => {
-      if (frame) return;
-      if (!records.some((r) => r.type === "attributes" || r.addedNodes.length > 0)) return;
+      let needsSweep = false;
+      for (const r of records) {
+        if (r.type === "attributes") {
+          needsSweep = true;
+        } else if (r.addedNodes.length > 0) {
+          needsSweep = true;
+          for (const added of r.addedNodes) {
+            rewriteTooltipNode(added);
+          }
+        }
+      }
+      if (!needsSweep || frame) return;
       frame = requestAnimationFrame(() => {
         frame = 0;
         sweep();
