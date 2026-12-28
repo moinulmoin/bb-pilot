@@ -30,7 +30,7 @@ Single coding threads work great for one bug or one PR, but real projects outgro
 - Putting orchestration prompts or working notes inside git pollutes commits and leaks orchestrator instructions into every worker agent.
 
 **With `bb-pilot`:**
-- **One (or more) Pilots per project** — each with its own name (defaults to `Pilot`), optional emoji/icon, and description/mandate.
+- **One (or more) Pilots per project** — each with its own name (defaults to `Pilot`), optional icon (built-in icon, emoji, or your own PNG, JPEG, WebP or SVG), and description/mandate.
 - **Several projects per Pilot** — attach any number of bb projects, choose which one new crew threads use by default, and adopt threads from all of them.
 - **Dedicated `Pilots` section in your sidebar** — uses bb's native thread sections (`bb.sdk.threadSections`), sitting cleanly above `Threads` with crew threads nested right underneath. No forced auto-pinning.
 - **Scoped instruction injection (`bb.agents.configure`):**
@@ -87,7 +87,7 @@ bb docs vault-add Pilots ~/Pilots <your-host-id>
 ### In the bb UI
 1. Click **`+`** on the **`Pilots`** sidebar section, or open **Pilots** from bb's navigation rail and click **`+ New Pilot`** (**`New Pilot`** is also in the Command Palette).
 2. Attach one or more bb projects and mark the default.
-3. Choose a **Name** (defaults to `Pilot`), optional **Emoji**, **Description**, **Provider / Model**, and click **Create Pilot**.
+3. Choose a **Name** (defaults to `Pilot`), optional **Icon**, **Description**, **Provider / Model**, and click **Create Pilot**.
 4. Your Pilot opens immediately inside the **`Pilots`** section above **`Threads`**. Talk to it like a lead engineer: ask it to plan work, spawn crew threads across your preferred models, review diffs, and keep `NOTES.md` updated.
 
 ### From the CLI

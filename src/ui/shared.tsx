@@ -7,10 +7,10 @@ import {
   useRpc,
 } from "@get-bb/plugin-sdk/app";
 import type { PilotStatePayload, PilotSummary, ProjectSummary, rpcContract } from "../../server.js";
+import { parsePilotIcon } from "../icon.js";
+import { PilotGlyphArt, findPilotGlyph } from "./glyphs.js";
 
 export { Icon };
-
-export const EMOJI_PRESETS = ["🧭", "✈️", "⚡", "🛠️", "🚀", "🎯", "🧠", "📋"];
 
 const BUTTON_BASE =
   "inline-flex shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-md font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50";
@@ -56,9 +56,10 @@ export function formatRelativeTime(ts: number): string {
   if (diffHr < 24) return `${diffHr}h ago`;
   return `${Math.floor(diffHr / 24)}d ago`;
 }
+
 /**
  * Dedicated icon slot for a Pilot — ALWAYS separate from the title text.
- * Defaults to the Pilot's agent/provider icon; shows a custom icon when chosen.
+ * Shows the chosen icon, image or emoji, and otherwise the Pilot's agent.
  */
 export function PilotIcon({
   providerId,
@@ -70,7 +71,7 @@ export function PilotIcon({
   size?: "sm" | "md" | "lg";
 }) {
   const { providers } = useProviders();
-  const cleanIcon = icon?.trim() ?? "";
+  const value = parsePilotIcon(icon ?? "");
   const boxClass =
     size === "sm"
       ? "size-4 text-xs"
@@ -79,13 +80,35 @@ export function PilotIcon({
         : "size-5 text-sm";
   const glyphClass = size === "sm" ? "size-3.5" : size === "lg" ? "size-6" : "size-4";
 
-  if (cleanIcon) {
+  if (value?.kind === "image") {
+    const radiusClass = size === "sm" ? "rounded" : size === "lg" ? "rounded-lg" : "rounded-md";
+    return (
+      <img
+        src={value.url}
+        alt=""
+        draggable={false}
+        className={`shrink-0 object-cover ${boxClass} ${radiusClass}`}
+      />
+    );
+  }
+  if (value?.kind === "emoji") {
     return (
       <span
         aria-hidden="true"
-        className={`inline-flex shrink-0 items-center justify-center leading-none ${boxClass}`}
+        className={`inline-flex shrink-0 items-center justify-center overflow-hidden whitespace-nowrap leading-none ${boxClass}`}
       >
-        {cleanIcon}
+        {value.text}
+      </span>
+    );
+  }
+  const glyph = value?.kind === "vector" ? findPilotGlyph(value.name) : undefined;
+  if (glyph) {
+    return (
+      <span
+        aria-hidden="true"
+        className={`inline-flex shrink-0 items-center justify-center text-muted-foreground ${boxClass}`}
+      >
+        <PilotGlyphArt glyph={glyph} className={glyphClass} />
       </span>
     );
   }
@@ -110,7 +133,7 @@ export function PilotIcon({
               }
             : { id: targetId }
         }
-        fallback="Compass"
+        fallback="Bot"
         className={glyphClass}
       />
     </span>
@@ -356,6 +379,8 @@ export function Dialog({
       ref={ref}
       aria-label={title}
       onCancel={(e) => {
+        // Dismissing a file chooser inside the dialog bubbles its own cancel event.
+        if (e.target !== e.currentTarget) return;
         e.preventDefault();
         onClose();
       }}
@@ -411,59 +436,6 @@ export function FormError({ message }: { message: string | null }) {
     <p role="alert" className="text-sm text-destructive">
       {message}
     </p>
-  );
-}
-
-/** Emoji presets plus free text; empty means the agent's own icon. */
-export function IconField({
-  icon,
-  providerId,
-  onChange,
-}: {
-  icon: string;
-  providerId?: string | null;
-  onChange: (icon: string) => void;
-}) {
-  const optionClass = (selected: boolean) =>
-    `inline-flex size-8 items-center justify-center rounded-md text-sm transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
-      selected ? "bg-accent ring-1 ring-border" : "hover:bg-accent"
-    }`;
-  return (
-    <fieldset className="space-y-1.5">
-      <legend className="text-sm font-medium text-foreground">Icon</legend>
-      <div className="flex flex-wrap items-center gap-1">
-        <button
-          type="button"
-          aria-label="Use the agent's icon"
-          title="Use the agent's icon"
-          aria-pressed={!icon.trim()}
-          onClick={() => onChange("")}
-          className={optionClass(!icon.trim())}
-        >
-          <PilotIcon providerId={providerId} size="md" />
-        </button>
-        {EMOJI_PRESETS.map((emoji) => (
-          <button
-            key={emoji}
-            type="button"
-            aria-pressed={icon === emoji}
-            onClick={() => onChange(emoji)}
-            className={optionClass(icon === emoji)}
-          >
-            {emoji}
-          </button>
-        ))}
-        <input
-          type="text"
-          value={icon}
-          onChange={(e) => onChange(e.target.value)}
-          aria-label="Custom emoji"
-          placeholder="Custom"
-          maxLength={16}
-          className={`${INPUT} ml-1 h-8 max-w-24`}
-        />
-      </div>
-    </fieldset>
   );
 }
 

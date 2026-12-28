@@ -21,8 +21,11 @@ import {
   writeDriveFile,
   type OwnedProjectRow,
 } from "./src/drive.js";
+import { PILOT_ICON_MAX_CHARS, parsePilotIcon } from "./src/icon.js";
 
 const PILOT_INDEX_KV_KEY = "pilot-threads-v1";
+/** Uploaded images get a key each: a kv value caps at 256 KB, too small for an index holding them. */
+const PILOT_ICON_KV_PREFIX = "pilot-icon-v1:";
 const MAX_OWNED_PROJECTS = 50;
 const THREAD_PAGE_SIZE = 200;
 const MAX_LOOSE_THREADS_PER_PROJECT = 100;
@@ -45,6 +48,42 @@ interface PilotRecord extends OwnedProjects {
 }
 
 type PilotIndex = Record<string, PilotRecord>;
+
+const INVALID_ICON_MESSAGE =
+  "Icon must be an emoji (up to 16 characters), icon:<name>, or a PNG, JPEG or WebP data URL up to 128 KB.";
+
+const pilotIconSchema = z
+  .string()
+  .max(PILOT_ICON_MAX_CHARS)
+  .trim()
+  .refine((icon) => parsePilotIcon(icon) !== null, INVALID_ICON_MESSAGE);
+
+/** For stored icons and thread metadata, which anything can write: drops what is not a valid icon. */
+function sanitizePilotIcon(raw: unknown): string {
+  return typeof raw === "string" && parsePilotIcon(raw) ? raw.trim() : "";
+}
+
+function isImageIcon(icon: string): boolean {
+  return parsePilotIcon(icon)?.kind === "image";
+}
+
+/** The icon without image data, for places that cannot hold or should not show a large blob. */
+function compactIcon(icon: string): string {
+  return isImageIcon(icon) ? "" : icon;
+}
+
+function parseCliIcon(raw: string | undefined): string | undefined {
+  if (raw !== undefined && !parsePilotIcon(raw)) {
+    throw new PluginCliError(INVALID_ICON_MESSAGE, { code: "invalid_icon" });
+  }
+  return raw;
+}
+
+/** Replaces image data with a label, so CLI output never carries base64. */
+function withCliIcon<T extends { icon: string }>(payload: T): T {
+  const icon = parsePilotIcon(payload.icon);
+  return icon?.kind === "image" ? { ...payload, icon: `uploaded image (${icon.mimeType})` } : payload;
+}
 
 interface ProjectInfo {
   id: string;
@@ -183,6 +222,7 @@ const threadContextOutputSchema = z.discriminatedUnion("kind", [
     threadId: z.string(),
     title: z.string(),
     projectId: z.string(),
+    providerId: z.string(),
     sectionName: z.string(),
   }),
   z.object({
@@ -227,7 +267,7 @@ export const rpcContract = defineRpcContract({
         projectIds: z.array(z.string().min(1)).max(MAX_OWNED_PROJECTS).optional(),
         defaultProjectId: z.string().min(1).nullable().optional(),
         name: z.string().max(80).optional(),
-        icon: z.string().max(16).optional(),
+        icon: pilotIconSchema.optional(),
         description: z.string().max(600).optional(),
         drive: z.string().max(64).optional(),
         providerId: z.string().optional(),
@@ -276,7 +316,7 @@ export const rpcContract = defineRpcContract({
       .object({
         threadId: z.string().min(1),
         name: z.string().min(1).max(80).optional(),
-        icon: z.string().max(16).optional(),
+        icon: pilotIconSchema.optional(),
         description: z.string().max(600).optional(),
         syncTitle: z.boolean().optional(),
         projectIds: z.array(z.string().min(1)).max(MAX_OWNED_PROJECTS).optional(),
@@ -299,7 +339,7 @@ export const rpcContract = defineRpcContract({
       .object({
         threadId: z.string().min(1),
         name: z.string().max(80).optional(),
-        icon: z.string().max(16).optional(),
+        icon: pilotIconSchema.optional(),
         description: z.string().max(600).optional(),
         drive: z.string().max(64).optional(),
         sectionName: z.string().optional(),
@@ -478,7 +518,10 @@ export default async function plugin(bb: BbPluginApi) {
   const pilotIndex = new Map<string, PilotRecord>();
 
   async function persistPilotIndex(): Promise<void> {
-    const snapshot: PilotIndex = Object.fromEntries(pilotIndex.entries());
+    const snapshot: PilotIndex = {};
+    for (const [threadId, record] of pilotIndex) {
+      snapshot[threadId] = { ...record, icon: compactIcon(record.icon) };
+    }
     await bb.storage.kv.set(PILOT_INDEX_KV_KEY, snapshot);
   }
 
@@ -493,16 +536,27 @@ export default async function plugin(bb: BbPluginApi) {
           drive: rec.drive,
           ...normalizeOwnedProjects(rec),
           name: typeof rec.name === "string" && rec.name.trim() ? rec.name.trim() : "Pilot",
-          icon: typeof rec.icon === "string" ? rec.icon.trim() : "",
+          icon: sanitizePilotIcon(rec.icon),
           description: typeof rec.description === "string" ? rec.description.trim() : "",
           createdAt: typeof rec.createdAt === "number" ? rec.createdAt : Date.now(),
         });
       }
     }
+    for (const key of await bb.storage.kv.list(PILOT_ICON_KV_PREFIX)) {
+      const record = pilotIndex.get(key.slice(PILOT_ICON_KV_PREFIX.length));
+      if (record && !record.icon) record.icon = sanitizePilotIcon(await bb.storage.kv.get(key));
+    }
     if (migrated) await persistPilotIndex();
   }
 
   async function savePilotRecord(threadId: string, record: PilotRecord): Promise<void> {
+    const iconKey = `${PILOT_ICON_KV_PREFIX}${threadId}`;
+    const previous = pilotIndex.get(threadId);
+    if (isImageIcon(record.icon)) {
+      if (record.icon !== previous?.icon) await bb.storage.kv.set(iconKey, record.icon);
+    } else if (!previous || isImageIcon(previous.icon)) {
+      await bb.storage.kv.delete(iconKey);
+    }
     pilotIndex.set(threadId, record);
     await persistPilotIndex();
   }
@@ -511,6 +565,7 @@ export default async function plugin(bb: BbPluginApi) {
     const existed = pilotIndex.delete(threadId);
     if (existed) {
       await persistPilotIndex();
+      await bb.storage.kv.delete(`${PILOT_ICON_KV_PREFIX}${threadId}`);
     }
     return existed;
   }
@@ -623,7 +678,7 @@ export default async function plugin(bb: BbPluginApi) {
           defaultProjectId: owned.defaultProjectId,
           projectId: owned.projectId,
           name: pilotName,
-          icon: typeof meta.icon === "string" ? meta.icon.trim() : "",
+          icon: sanitizePilotIcon(meta.icon),
           description: pilotDescription,
           createdAt: Date.now(),
         });
@@ -860,7 +915,7 @@ export default async function plugin(bb: BbPluginApi) {
         role: "pilot",
         drive: driveName,
         name,
-        icon,
+        icon: compactIcon(icon),
         description,
         projectIds: owned.projectIds,
         defaultProjectId: owned.defaultProjectId,
@@ -949,7 +1004,7 @@ export default async function plugin(bb: BbPluginApi) {
         role: "pilot",
         drive: driveName,
         name,
-        icon,
+        icon: compactIcon(icon),
         description,
         projectIds: owned.projectIds,
         defaultProjectId: owned.defaultProjectId,
@@ -1042,7 +1097,7 @@ export default async function plugin(bb: BbPluginApi) {
         role: "pilot",
         drive: existing.drive,
         name,
-        icon,
+        icon: compactIcon(icon),
         description,
         projectIds: owned.projectIds,
         defaultProjectId: owned.defaultProjectId,
@@ -1341,6 +1396,7 @@ export default async function plugin(bb: BbPluginApi) {
               threadId: thread.id,
               title: thread.title || "Pilot",
               projectId: thread.projectId,
+              providerId: thread.providerId,
               sectionName: section.name,
             };
           }
@@ -1479,7 +1535,7 @@ export default async function plugin(bb: BbPluginApi) {
             },
             icon: {
               type: "string",
-              description: "Optional emoji or icon prefix for this Pilot",
+              description: "Emoji, or a built-in icon such as icon:Rocket (defaults to the agent's icon)",
             },
             description: {
               type: "string",
@@ -1545,7 +1601,7 @@ export default async function plugin(bb: BbPluginApi) {
                   ? [ctx.projectId]
                   : [],
               name: options.name,
-              icon: options.icon,
+              icon: parseCliIcon(options.icon),
               description: options.description,
               drive: options.drive,
               providerId: options.provider,
@@ -1561,7 +1617,7 @@ export default async function plugin(bb: BbPluginApi) {
             });
 
             if (options.json) {
-              return { exitCode: 0, stdout: `${JSON.stringify(payload, null, 2)}\n` };
+              return { exitCode: 0, stdout: `${JSON.stringify(withCliIcon(payload), null, 2)}\n` };
             }
 
             const lines = [
@@ -1594,7 +1650,7 @@ export default async function plugin(bb: BbPluginApi) {
             },
             icon: {
               type: "string",
-              description: "Optional emoji or icon prefix",
+              description: "Emoji, or a built-in icon such as icon:Rocket (defaults to the agent's icon)",
             },
             description: {
               type: "string",
@@ -1637,7 +1693,7 @@ export default async function plugin(bb: BbPluginApi) {
             const payload = await promoteThreadCore({
               threadId,
               name: options.name,
-              icon: options.icon,
+              icon: parseCliIcon(options.icon),
               description: options.description,
               drive: options.drive,
               sectionName: options.section,
@@ -1647,7 +1703,7 @@ export default async function plugin(bb: BbPluginApi) {
             });
 
             if (options.json) {
-              return { exitCode: 0, stdout: `${JSON.stringify(payload, null, 2)}\n` };
+              return { exitCode: 0, stdout: `${JSON.stringify(withCliIcon(payload), null, 2)}\n` };
             }
             const sectionSuffix = payload.sectionName ? `, section: ${payload.sectionName}` : "";
             return {
@@ -1775,13 +1831,15 @@ export default async function plugin(bb: BbPluginApi) {
             );
 
             if (options.json) {
-              return { exitCode: 0, stdout: `${JSON.stringify({ pilots: rows }, null, 2)}\n` };
+              const pilots = rows.map(withCliIcon);
+              return { exitCode: 0, stdout: `${JSON.stringify({ pilots }, null, 2)}\n` };
             }
             if (rows.length === 0) {
               return { exitCode: 0, stdout: "No active Pilot threads.\n" };
             }
             const lines = rows.map((r) => {
-              const label = r.icon ? `${r.icon} ${r.name}` : r.name;
+              const icon = parsePilotIcon(r.icon);
+              const label = icon?.kind === "emoji" ? `${icon.text} ${r.name}` : r.name;
               const desc = r.description ? ` — ${r.description}` : "";
               return `${r.threadId}  [${r.status}]  ${label} (${r.projects.map((p) => p.name).join(", ") || "no project"})  crew=${r.crew.length}  drive=${r.drive} (${r.providerId})${desc}`;
             });

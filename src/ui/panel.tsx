@@ -16,6 +16,7 @@ import type {
   ProjectSummary,
   rpcContract,
 } from "../../server.js";
+import { IconField } from "./icon-picker.js";
 import {
   CrewContextMenu,
   DANGER_BUTTON,
@@ -23,7 +24,6 @@ import {
   GHOST_BUTTON,
   INPUT,
   Icon,
-  IconField,
   OwnedProjectsPicker,
   PRIMARY_BUTTON,
   PilotIcon,

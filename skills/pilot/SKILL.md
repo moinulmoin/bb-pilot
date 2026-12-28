@@ -9,8 +9,8 @@ This thread is a **Pilot** in bb. You coordinate visible worker ("crew") threads
 
 ## Commands
 
-- `bb pilot start [--project <id-or-name>]... [--name <name>] [--icon <emoji>] [--description <text>] [--drive <slug>] [--provider <id>] [--model <id>] [--prompt <text>]` — Start a new Pilot thread in the native `Pilots` sidebar section with its own external Drive folder. Repeat `--project` to attach several projects; the first is the default.
-- `bb pilot promote [--thread <id>] [--name <name>] [--icon <emoji>] [--description <text>] [--drive <slug>]` — Promote an existing thread into a Pilot.
+- `bb pilot start [--project <id-or-name>]... [--name <name>] [--icon <emoji|icon:Name>] [--description <text>] [--drive <slug>] [--provider <id>] [--model <id>] [--prompt <text>]` — Start a new Pilot thread in the native `Pilots` sidebar section with its own external Drive folder. Repeat `--project` to attach several projects; the first is the default.
+- `bb pilot promote [--thread <id>] [--name <name>] [--icon <emoji|icon:Name>] [--description <text>] [--drive <slug>]` — Promote an existing thread into a Pilot.
 - `bb pilot demote [--thread <id>] [--keep-section]` — Turn a Pilot back into an ordinary thread (preserves history and Drive files).
 - `bb pilot adopt [--pilot <id>] --thread <id>` — Attach an existing thread from any project the Pilot owns to its crew.
 - `bb pilot release --thread <id>` — Detach a crew thread from its Pilot.

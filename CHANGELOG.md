@@ -2,6 +2,15 @@
 
 All notable changes to `bb-pilot` are documented in this file.
 
+## [0.3.1] - 2026-12-28
+
+### Added
+- **Icon picker:** choose a built-in icon or emoji, or upload, drop or paste a PNG, JPEG, WebP or SVG, when creating or promoting a Pilot and in its Settings. Images are cropped to a small square.
+- `--icon` on `bb pilot start` and `bb pilot promote` accepts built-in icons such as `icon:Rocket`, and rejects values that are not a valid icon.
+
+### Fixed
+- Dismissing a file chooser inside a Pilot modal no longer closes the modal.
+
 ## [0.3.0] - 2026-12-28
 
 ### Added

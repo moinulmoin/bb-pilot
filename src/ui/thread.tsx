@@ -129,7 +129,14 @@ export function PilotThreadHeaderRow({ threadId }: ExperimentalThreadHeaderRowPr
         {showSetupModal && (
           <Dialog title="Set up Pilot" onClose={() => setShowSetupModal(false)}>
             <PromoteThreadForm
-              threads={[{ id: context.threadId, title: context.title, projectName: "" }]}
+              threads={[
+                {
+                  id: context.threadId,
+                  title: context.title,
+                  projectName: "",
+                  providerId: context.providerId,
+                },
+              ]}
               onClose={() => setShowSetupModal(false)}
               onPromoted={() => {
                 setShowSetupModal(false);

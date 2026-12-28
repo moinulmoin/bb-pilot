@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from "re
 import { useBbContext, useRpc } from "@get-bb/plugin-sdk/app";
 import { toast } from "sonner";
 import type { LooseThreadSummary, PilotStatePayload, rpcContract } from "../../server.js";
+import { IconField } from "./icon-picker.js";
 import {
   Dialog,
   Field,
@@ -9,7 +10,6 @@ import {
   GHOST_BUTTON,
   INPUT,
   Icon,
-  IconField,
   OwnedProjectsPicker,
   PRIMARY_BUTTON,
   SECONDARY_BUTTON,
@@ -325,7 +325,10 @@ export function PromoteThreadForm({
   onClose,
   onPromoted,
 }: {
-  threads: ReadonlyArray<Pick<LooseThreadSummary, "id" | "title" | "projectName">>;
+  threads: ReadonlyArray<
+    Pick<LooseThreadSummary, "id" | "title" | "projectName"> &
+      Partial<Pick<LooseThreadSummary, "providerId">>
+  >;
   onClose: () => void;
   onPromoted: (threadId: string) => void;
 }) {
@@ -399,7 +402,11 @@ export function PromoteThreadForm({
           className={INPUT}
         />
       </Field>
-      <IconField icon={icon} onChange={setIcon} />
+      <IconField
+        icon={icon}
+        providerId={threads.find((t) => t.id === threadId)?.providerId}
+        onChange={setIcon}
+      />
       <Field label="Mandate" hint="Optional">
         <textarea
           value={description}
