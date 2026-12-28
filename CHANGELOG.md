@@ -2,6 +2,11 @@
 
 All notable changes to `bb-pilot` are documented in this file.
 
+## [0.4.2] - 2026-12-28
+
+### Fixed
+- **Clean Pilot creation kickoff:** removed the visible synthetic `"You are now active as ... Confirm you can read your Pilot Docs, review NOTES.md, and wait for instructions"` user bubble when creating a Pilot without a first message. Blank kickoffs now use BB's hidden `visibility: "agent-only"` input so no fake user prompt ever appears in the chat and the Pilot simply opens with a short, natural ready greeting without unnecessary tool calls.
+
 ## [0.4.1] - 2026-12-28
 
 ### Fixed

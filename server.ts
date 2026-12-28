@@ -1166,14 +1166,17 @@ export default async function plugin(bb: BbPluginApi) {
     const section = await ensurePilotSection(args.sectionName, args.noSection);
     const pinned = args.noPin ? false : args.pin ? true : currentSettings.autoPin;
 
-    const defaultPromptLines = [
+    const userPrompt = args.prompt?.trim() || "";
+    const silentKickoff = [
       owned.projectIds.length > 1
-        ? `You are now active as ${title}. You own ${owned.projectIds.length} projects; ${project.name} is the default.`
-        : `You are now active as ${title} for project ${project.name}.`,
+        ? `New Pilot session started as "${title}" covering ${owned.projectIds.length} projects (default: ${project.name}).`
+        : `New Pilot session started as "${title}" for project "${project.name}".`,
       description ? `Mandate: ${description}` : "",
-      `Confirm you can read your Pilot Docs at ${paths.docsDir}, review NOTES.md, and wait for instructions.`,
-    ].filter(Boolean);
-    const prompt = args.prompt?.trim() || defaultPromptLines.join("\n");
+      `Your Pilot Docs folder is already initialized at ${paths.docsDir}. Do not run tools or read files yet.`,
+      `Reply with one short, natural welcome line (under 15 words, no file paths, no meta talk about NOTES.md or instructions) letting the user know you are ready.`,
+    ]
+      .filter(Boolean)
+      .join("\n");
 
     const environment = args.composerEnvironment
       ? (args.composerEnvironment as Parameters<typeof bb.sdk.threads.spawn>[0]["environment"])
@@ -1232,10 +1235,22 @@ export default async function plugin(bb: BbPluginApi) {
               { input: unknown }
             >["input"],
           })
-        : await bb.sdk.threads.spawn({
-            ...spawnBase,
-            prompt,
-          });
+        : userPrompt
+          ? await bb.sdk.threads.spawn({
+              ...spawnBase,
+              prompt: userPrompt,
+            })
+          : await bb.sdk.threads.spawn({
+              ...spawnBase,
+              input: [
+                {
+                  type: "text",
+                  text: silentKickoff,
+                  mentions: [],
+                  visibility: "agent-only",
+                },
+              ],
+            });
 
     await savePilotRecord(spawned.id, {
       docs: docsName,

@@ -277,12 +277,12 @@ export function CreatePilotForm({
           {showMore && (
             <>
               <textarea
-                aria-label="Opening message"
+                aria-label="First message"
                 value={prompt}
                 onChange={(e) => setPrompt(e.target.value)}
                 rows={2}
                 maxLength={8000}
-                placeholder="Opening message — leave blank to have the Pilot review its Docs and wait"
+                placeholder="First message (optional) — leave blank to open ready"
                 className={SOFT_FIELD}
               />
               <input
