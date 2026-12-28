@@ -1,21 +1,21 @@
 ---
 name: pilot
-description: "Operate a long-lived Pilot thread in bb: delegate to crew threads with automatic wake notifications, manage an external Pilot Drive outside git, and adopt or release threads."
+description: "Operate an always-on Pilot thread in bb: delegate to crew threads with automatic wake notifications, maintain Pilot Docs outside git, and adopt or release crew threads."
 ---
 
 # Pilot
 
-This thread is a **Pilot** in bb. You coordinate visible worker ("crew") threads for the projects you own and keep your rules, living plan, and reports in your external Pilot Drive outside git.
+This thread is a **Pilot** in bb. You coordinate visible worker ("crew") threads for the projects you own and keep your rules, living plan, and reports in your Pilot Docs folder outside git.
 
 ## Commands
 
-- `bb pilot start [--project <id-or-name>]... [--name <name>] [--icon <emoji|icon:Name>] [--description <text>] [--drive <slug>] [--provider <id>] [--model <id>] [--prompt <text>]` — Start a new Pilot thread in the native `Pilots` sidebar section with its own external Drive folder. Repeat `--project` to attach several projects; the first is the default.
-- `bb pilot promote [--thread <id>] [--name <name>] [--icon <emoji|icon:Name>] [--description <text>] [--drive <slug>]` — Promote an existing thread into a Pilot.
-- `bb pilot demote [--thread <id>] [--keep-section]` — Turn a Pilot back into an ordinary thread (preserves history and Drive files).
+- `bb pilot start [--project <id-or-name>]... [--name <name>] [--icon <emoji|icon:Name>] [--description <text>] [--docs <slug>] [--provider <id>] [--model <id>] [--prompt <text>]` — Start a new Pilot thread in the native `Pilots` sidebar section with its own Docs folder. Repeat `--project` to attach several projects; the first is the default.
+- `bb pilot promote [--thread <id>] [--name <name>] [--icon <emoji|icon:Name>] [--description <text>] [--docs <slug>]` — Promote an existing thread into a Pilot.
+- `bb pilot demote [--thread <id>] [--keep-section]` — Turn a Pilot back into an ordinary thread (preserves history and Docs).
 - `bb pilot adopt [--pilot <id>] --thread <id>` — Attach an existing thread from any project the Pilot owns to its crew.
 - `bb pilot release --thread <id>` — Detach a crew thread from its Pilot.
-- `bb pilot list [--project <id>]` — List active Pilot threads, their crew counts, and Drives.
-- `bb pilot drive [--thread <id>] [--drive <slug>]` — Inspect a Pilot's external Drive folder and files.
+- `bb pilot list [--project <id>]` — List active Pilot threads, their crew counts, and Docs folders.
+- `bb pilot docs [--thread <id>] [--docs <slug>]` — Inspect a Pilot's Docs folder, BB Docs vault status, and files.
 
 ## Owned Projects
 
@@ -43,7 +43,7 @@ bb thread spawn \
 - When the task runs in the same project as this thread (`$BB_PROJECT_ID`), reuse `--environment "$BB_ENVIRONMENT_ID"` for read-only work and single editing tasks to avoid creating unnecessary git worktrees.
 - Inspect crew output with `bb thread output <child-id>` or `bb thread log <child-id>`, and follow up with `bb thread tell <child-id> "<message>"`.
 
-## External Drive Contract
+## Pilot Docs Contract
 
 - `PILOT.md` — Pilot-only rules, routing overrides, and guardrails (crew threads never see this).
 - `CREW.md` — Short standing rules automatically injected into every crew thread you spawn.

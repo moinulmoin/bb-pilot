@@ -2,10 +2,13 @@ import { useCallback, useEffect, useState } from "react";
 import {
   ThreadChat,
   experimental_useAppPanel as useAppPanel,
+  experimental_usePanelTabs as usePanelTabs,
   useBbNavigate,
   useRealtime,
   useRpc,
-  type ExperimentalTabReference,
+  type ExperimentalPanelSurface,
+  type ExperimentalPanelTabProps,
+  type ExperimentalTabPresentation,
   type ExperimentalThreadHeaderRowProps,
   type ExperimentalThreadTabProps,
   type JsonValue,
@@ -15,27 +18,27 @@ import { PromoteThreadForm } from "./modals.js";
 import {
   CrewContextMenu,
   Dialog,
+  GHOST_BUTTON,
+  Icon,
+  PILOT_CREW_TAB_REF,
   PilotIcon,
   ProjectPill,
   StatusDot,
-  formatDrivePath,
+  buildBbDocsHref,
+  findCrewInState,
+  formatDocsPath,
   formatRelativeTime,
+  getCrewSideTabState,
+  liveCrewTabStatus,
+  openCrewSideTab,
+  parseCrewChatParams,
+  statusLabel,
+  toggleCrewSideTab,
+  usePilotState,
   type CrewMenuState,
 } from "./shared.js";
 
-const CREW_CHAT_TAB_REF: ExperimentalTabReference & { availability: "action" } = {
-  id: "crew-chat",
-  context: { kind: "thread" },
-  availability: "action",
-};
-
-const PILOT_CREW_TAB_REF: ExperimentalTabReference & { availability: "fixed" } = {
-  id: "pilot-crew",
-  context: { kind: "thread" },
-  availability: "fixed",
-};
-
-function useThreadPilotContext(threadId: string): {
+function useThreadPilotContext(threadId: string | null): {
   context: ThreadPilotContext | null;
   refresh: () => void;
 } {
@@ -43,6 +46,10 @@ function useThreadPilotContext(threadId: string): {
   const [context, setContext] = useState<ThreadPilotContext | null>(null);
 
   const fetchContext = useCallback(async () => {
+    if (!threadId) {
+      setContext({ kind: "none" });
+      return;
+    }
     try {
       const res = await rpc.call("getThreadContext", { threadId });
       setContext(res);
@@ -67,37 +74,50 @@ export function useIsPilotThread(threadId: string): boolean {
   return context?.kind === "pilot";
 }
 
-function parseCrewChatParams(params: JsonValue | null): { childThreadId: string; title?: string } | null {
-  if (!params || typeof params !== "object" || Array.isArray(params)) return null;
-  const raw = params as Record<string, JsonValue>;
-  const childThreadId = typeof raw.childThreadId === "string" ? raw.childThreadId.trim() : "";
-  if (!childThreadId) return null;
-  const title = typeof raw.title === "string" ? raw.title.trim() : undefined;
-  return { childThreadId, title };
+export function useIsCrewPanelSurface(surface: ExperimentalPanelSurface): boolean {
+  const threadId = surface.kind === "thread" ? surface.threadId : null;
+  const { context } = useThreadPilotContext(threadId);
+  if (surface.kind === "plugin-page" && surface.panelId === "pilots") {
+    return true;
+  }
+  return surface.kind === "thread" && context?.kind === "pilot";
+}
+
+/** Keeps each open side-panel crew tab's title and running status live in BB's tab strip. */
+export function useCrewChatPresentation({
+  params,
+}: ExperimentalPanelTabProps & { params: JsonValue | null }): ExperimentalTabPresentation {
+  const { state } = usePilotState();
+  const parsed = parseCrewChatParams(params);
+  const found = parsed ? findCrewInState(state, parsed.childThreadId) : null;
+  const title = found?.crew.title || parsed?.title || "Crew thread";
+  const status = found ? liveCrewTabStatus(found.crew.status) : null;
+  return { title, status, icon: "MessageSquare" };
 }
 
 /**
- * Slim header row shown inside a Pilot thread (crew strip) or an unconfigured
- * thread sitting in the Pilots section (one-click "Set up as Pilot").
+ * Slim header row shown inside a Pilot thread (live crew strip + Docs jump)
+ * or an unconfigured thread sitting in the Pilots section (one-click setup).
  */
 export function PilotThreadHeaderRow({ threadId }: ExperimentalThreadHeaderRowProps) {
   const { context, refresh } = useThreadPilotContext(threadId);
   const panel = useAppPanel();
+  const panelTabs = usePanelTabs();
   const navigate = useBbNavigate();
 
   const [menu, setMenu] = useState<CrewMenuState | null>(null);
   const [showSetupModal, setShowSetupModal] = useState(false);
 
-  const openChildInRightPanel = useCallback(
+  const openChildInSidePanel = useCallback(
     (childId: string, childTitle: string) => {
-      const opened = panel.openTab({
-        tab: CREW_CHAT_TAB_REF,
-        params: { childThreadId: childId, title: childTitle },
-        title: childTitle || "Crew thread",
-      });
-      if (!opened) {
-        navigate.toThread(childId, { split: true });
-      }
+      openCrewSideTab(panel, navigate, childId, childTitle);
+    },
+    [navigate, panel],
+  );
+
+  const toggleChildInSidePanel = useCallback(
+    (childId: string, childTitle: string) => {
+      toggleCrewSideTab(panel, navigate, childId, childTitle);
     },
     [navigate, panel],
   );
@@ -111,10 +131,11 @@ export function PilotThreadHeaderRow({ threadId }: ExperimentalThreadHeaderRowPr
       <>
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-muted/40 px-4 py-2 text-xs">
           <div className="flex items-center gap-2 text-muted-foreground">
-            <span className="inline-flex size-4 items-center justify-center text-foreground">🧭</span>
+            <Icon name="Compass" className="size-3.5 text-foreground" aria-hidden />
             <span>
-              This thread is in <span className="font-medium text-foreground">{context.sectionName}</span>{" "}
-              without a Pilot Drive yet.
+              This thread is in{" "}
+              <span className="font-medium text-foreground">{context.sectionName}</span> without
+              Pilot Docs yet.
             </span>
           </div>
           <button
@@ -149,37 +170,56 @@ export function PilotThreadHeaderRow({ threadId }: ExperimentalThreadHeaderRowPr
     );
   }
 
-  const { pilot, driveRoot } = context;
+  const { pilot, docsRoot, docsVault } = context;
+  const docsHref =
+    docsVault.connected && docsVault.vaultId
+      ? buildBbDocsHref(docsVault.vaultId, pilot.docs, "NOTES.md")
+      : null;
 
   return (
     <>
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-muted/25 px-4 py-1.5 text-xs">
         <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
-          <span className="inline-flex items-center gap-1.5 pr-1 font-medium text-foreground">
+          <span
+            title={formatDocsPath(pilot.docsDir, docsRoot, pilot.docs)}
+            className="inline-flex items-center gap-1.5 pr-1 font-medium text-foreground"
+          >
             <PilotIcon providerId={pilot.providerId} icon={pilot.icon} size="sm" />
-            <span className="font-mono text-[11px] text-muted-foreground">
-              {formatDrivePath(pilot.driveDir, driveRoot, pilot.drive)}
-            </span>
+            <span className="max-w-[140px] truncate">{pilot.name}</span>
           </span>
 
-          <span className="text-border">|</span>
+          <span className="text-border" aria-hidden="true">
+            |
+          </span>
 
           {pilot.crew.length === 0 ? (
             <span className="text-muted-foreground">No crew threads yet</span>
           ) : (
             pilot.crew.map((c) => {
               const label = c.title || c.id;
+              const tabState = getCrewSideTabState(panelTabs, c.id);
               return (
                 <button
                   key={c.id}
                   type="button"
-                  title="Click to open in right panel · Right-click for split or full screen"
-                  onClick={() => openChildInRightPanel(c.id, label)}
+                  aria-pressed={tabState.active}
+                  title={
+                    tabState.active
+                      ? "Showing in side panel · Click to hide · Right-click for split or full screen"
+                      : "Click to open in side panel · Right-click for split or full screen"
+                  }
+                  onClick={() => toggleChildInSidePanel(c.id, label)}
                   onContextMenu={(e) => {
                     e.preventDefault();
                     setMenu({ x: e.clientX, y: e.clientY, threadId: c.id, title: label });
                   }}
-                  className="inline-flex max-w-[200px] items-center gap-1.5 rounded-md border border-border bg-card px-2 py-0.5 text-xs text-foreground transition-colors hover:bg-accent"
+                  className={`inline-flex max-w-[200px] items-center gap-1.5 rounded-md border px-2 py-0.5 text-xs transition-colors ${
+                    tabState.active
+                      ? "border-foreground/40 bg-accent font-medium text-foreground"
+                      : tabState.open
+                        ? "border-border bg-accent/50 text-foreground hover:bg-accent"
+                        : "border-border bg-card text-foreground hover:bg-accent"
+                  }`}
                 >
                   <StatusDot status={c.status} />
                   <span className="truncate">{label}</span>
@@ -189,20 +229,44 @@ export function PilotThreadHeaderRow({ threadId }: ExperimentalThreadHeaderRowPr
           )}
         </div>
 
-        <button
-          type="button"
-          onClick={() => panel.openTab({ tab: PILOT_CREW_TAB_REF })}
-          className="shrink-0 rounded px-2 py-0.5 text-[11px] text-muted-foreground hover:bg-accent hover:text-foreground"
-        >
-          Crew ({pilot.crew.length})
-        </button>
+        <div className="flex shrink-0 items-center gap-1">
+          {docsHref ? (
+            <a
+              href={docsHref}
+              title={`Open ${pilot.docs}/NOTES.md in BB Docs`}
+              className="inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+            >
+              <Icon name="FileText" className="size-3" aria-hidden />
+              Docs
+            </a>
+          ) : (
+            <button
+              type="button"
+              onClick={() =>
+                navigate.toPluginPanel("pilots", { subPath: `${pilot.threadId}/docs` })
+              }
+              title={formatDocsPath(pilot.docsDir, docsRoot, pilot.docs)}
+              className="inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+            >
+              <Icon name="FileText" className="size-3" aria-hidden />
+              Docs
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => panel.toggleTab({ tab: PILOT_CREW_TAB_REF })}
+            className="rounded px-2 py-0.5 text-[11px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+          >
+            Crew ({pilot.crew.length})
+          </button>
+        </div>
       </div>
 
       <CrewContextMenu
         menu={menu}
         canOpenInRightPanel
         onClose={() => setMenu(null)}
-        onOpenRightPanel={openChildInRightPanel}
+        onOpenRightPanel={openChildInSidePanel}
         onOpenSplit={(id) => navigate.toThread(id, { split: true })}
         onOpenFull={(id) => navigate.toThread(id)}
       />
@@ -211,22 +275,30 @@ export function PilotThreadHeaderRow({ threadId }: ExperimentalThreadHeaderRowPr
 }
 
 /**
- * Right-side panel action tab showing an individual child crew thread live beside the Pilot.
+ * Right-side panel action tab showing an individual crew thread live beside the Pilot
+ * or the Pilots page.
  */
 export function CrewChatTab({
   params,
-}: ExperimentalThreadTabProps & { params: JsonValue | null }) {
+}: ExperimentalPanelTabProps & { params: JsonValue | null }) {
   const navigate = useBbNavigate();
+  const { state } = usePilotState();
   const parsed = parseCrewChatParams(params);
   const [menu, setMenu] = useState<CrewMenuState | null>(null);
 
   if (!parsed) {
     return (
       <div className="flex h-full items-center justify-center p-6 text-center text-xs text-muted-foreground">
-        Select a crew thread from the Pilot header or Crew tab to inspect it here.
+        Select a crew thread from the Pilot header, Crew tab, or Pilots page to watch and steer it
+        here.
       </div>
     );
   }
+
+  const found = findCrewInState(state, parsed.childThreadId);
+  const title = found?.crew.title || parsed.title || parsed.childThreadId;
+  const status = found?.crew.status ?? "idle";
+  const showProject = Boolean(found && found.pilot.projectIds.length > 1);
 
   return (
     <div className="flex h-full min-h-0 flex-col bg-background">
@@ -237,16 +309,36 @@ export function CrewChatTab({
             x: e.clientX,
             y: e.clientY,
             threadId: parsed.childThreadId,
-            title: parsed.title || "Crew thread",
+            title,
           });
         }}
-        title="Right-click for split pane or full screen"
-        className="flex items-center justify-between gap-2 border-b border-border px-3 py-1.5 text-xs text-muted-foreground"
+        className="flex items-center justify-between gap-2 border-b border-border px-3 py-1.5 text-xs"
       >
-        <span className="truncate font-medium text-foreground">
-          {parsed.title || parsed.childThreadId}
-        </span>
-        <span className="shrink-0 text-[11px] text-muted-foreground">Right-click for split</span>
+        <div className="flex min-w-0 flex-1 items-center gap-2">
+          <StatusDot status={status} />
+          <span className="truncate font-medium text-foreground">{title}</span>
+          {showProject && found && <ProjectPill name={found.crew.projectName} />}
+        </div>
+        <div className="flex shrink-0 items-center gap-0.5">
+          <button
+            type="button"
+            title="Open in split pane"
+            aria-label="Open in split pane"
+            onClick={() => navigate.toThread(parsed.childThreadId, { split: true })}
+            className={`${GHOST_BUTTON} h-6 w-6 px-0`}
+          >
+            <Icon name="Columns2" className="size-3.5" aria-hidden />
+          </button>
+          <button
+            type="button"
+            title="Open full thread"
+            aria-label="Open full thread"
+            onClick={() => navigate.toThread(parsed.childThreadId)}
+            className={`${GHOST_BUTTON} h-6 w-6 px-0`}
+          >
+            <Icon name="ExternalLink" className="size-3.5" aria-hidden />
+          </button>
+        </div>
       </div>
       <div className="min-h-0 flex-1">
         <ThreadChat
@@ -268,24 +360,18 @@ export function CrewChatTab({
 }
 
 /**
- * Fixed right-side panel "Crew" tab on Pilot threads — lists crew threads + quick Drive access.
+ * Fixed right-side panel "Crew" tab on Pilot threads — lists crew threads + quick Docs access.
  */
 export function PilotCrewTab({ threadId }: ExperimentalThreadTabProps) {
   const { context } = useThreadPilotContext(threadId);
   const panel = useAppPanel();
+  const panelTabs = usePanelTabs();
   const navigate = useBbNavigate();
   const [menu, setMenu] = useState<CrewMenuState | null>(null);
 
-  const openChildInRightPanel = useCallback(
+  const openChildInSidePanel = useCallback(
     (childId: string, childTitle: string) => {
-      const opened = panel.openTab({
-        tab: CREW_CHAT_TAB_REF,
-        params: { childThreadId: childId, title: childTitle },
-        title: childTitle || "Crew thread",
-      });
-      if (!opened) {
-        navigate.toThread(childId, { split: true });
-      }
+      openCrewSideTab(panel, navigate, childId, childTitle);
     },
     [navigate, panel],
   );
@@ -298,7 +384,11 @@ export function PilotCrewTab({ threadId }: ExperimentalThreadTabProps) {
     );
   }
 
-  const { pilot, driveRoot } = context;
+  const { pilot, docsRoot, docsVault } = context;
+  const docsHref =
+    docsVault.connected && docsVault.vaultId
+      ? buildBbDocsHref(docsVault.vaultId, pilot.docs, "NOTES.md")
+      : null;
 
   return (
     <div className="space-y-4">
@@ -309,24 +399,33 @@ export function PilotCrewTab({ threadId }: ExperimentalThreadTabProps) {
             <h3 className="truncate text-sm font-semibold text-foreground">{pilot.name}</h3>
           </div>
           <p className="truncate font-mono text-[11px] text-muted-foreground">
-            {formatDrivePath(pilot.driveDir, driveRoot, pilot.drive)}
+            {formatDocsPath(pilot.docsDir, docsRoot, pilot.docs)}
           </p>
         </div>
-        <button
-          type="button"
-          onClick={() => navigate.toPluginPanel("pilots", { subPath: pilot.threadId })}
-          className="shrink-0 rounded-md border border-border bg-card px-2 py-1 text-[11px] font-medium text-foreground hover:bg-accent"
-        >
-          Drive and settings
-        </button>
+        <div className="flex shrink-0 items-center gap-1.5">
+          {docsHref && (
+            <a
+              href={docsHref}
+              className="inline-flex items-center gap-1 rounded-md border border-border bg-card px-2 py-1 text-[11px] font-medium text-foreground hover:bg-accent"
+            >
+              <Icon name="FileText" className="size-3" aria-hidden />
+              Docs
+            </a>
+          )}
+          <button
+            type="button"
+            onClick={() => navigate.toPluginPanel("pilots", { subPath: pilot.threadId })}
+            className="rounded-md border border-border bg-card px-2 py-1 text-[11px] font-medium text-foreground hover:bg-accent"
+          >
+            Manage
+          </button>
+        </div>
       </div>
 
       <div className="space-y-1.5">
         <div className="flex items-center justify-between">
-          <span className="text-xs font-medium text-foreground">
-            Crew ({pilot.crew.length})
-          </span>
-          <span className="text-[11px] text-muted-foreground">Right-click for split</span>
+          <span className="text-xs font-medium text-foreground">Crew ({pilot.crew.length})</span>
+          <span className="text-[11px] text-muted-foreground">Click to open live tab</span>
         </div>
 
         {pilot.crew.length === 0 ? (
@@ -337,16 +436,19 @@ export function PilotCrewTab({ threadId }: ExperimentalThreadTabProps) {
           <div className="divide-y divide-border rounded-lg border border-border bg-card">
             {pilot.crew.map((c) => {
               const label = c.title || c.id;
+              const tabState = getCrewSideTabState(panelTabs, c.id);
               return (
                 <button
                   key={c.id}
                   type="button"
-                  onClick={() => openChildInRightPanel(c.id, label)}
+                  onClick={() => openChildInSidePanel(c.id, label)}
                   onContextMenu={(e) => {
                     e.preventDefault();
                     setMenu({ x: e.clientX, y: e.clientY, threadId: c.id, title: label });
                   }}
-                  className="flex w-full items-center justify-between gap-2 px-3 py-2.5 text-left transition-colors hover:bg-accent/60"
+                  className={`flex w-full items-center justify-between gap-2 px-3 py-2.5 text-left transition-colors hover:bg-accent/60 ${
+                    tabState.open ? "bg-accent/35" : ""
+                  }`}
                 >
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center gap-2">
@@ -355,9 +457,12 @@ export function PilotCrewTab({ threadId }: ExperimentalThreadTabProps) {
                       {pilot.projectIds.length > 1 && <ProjectPill name={c.projectName} />}
                     </div>
                     <div className="mt-0.5 pl-4 text-[11px] text-muted-foreground">
-                      {c.providerId} · {c.status} · {formatRelativeTime(c.updatedAt)}
+                      {statusLabel(c.status)} · {c.providerId} · {formatRelativeTime(c.updatedAt)}
                     </div>
                   </div>
+                  <span className="shrink-0 text-[11px] text-muted-foreground">
+                    {tabState.open ? "Open →" : "Live →"}
+                  </span>
                 </button>
               );
             })}
@@ -369,7 +474,7 @@ export function PilotCrewTab({ threadId }: ExperimentalThreadTabProps) {
         menu={menu}
         canOpenInRightPanel
         onClose={() => setMenu(null)}
-        onOpenRightPanel={openChildInRightPanel}
+        onOpenRightPanel={openChildInSidePanel}
         onOpenSplit={(id) => navigate.toThread(id, { split: true })}
         onOpenFull={(id) => navigate.toThread(id)}
       />

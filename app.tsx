@@ -10,6 +10,8 @@ import {
   CrewChatTab,
   PilotCrewTab,
   PilotThreadHeaderRow,
+  useCrewChatPresentation,
+  useIsCrewPanelSurface,
   useIsPilotThread,
 } from "./src/ui/thread.js";
 
@@ -79,11 +81,12 @@ export default definePluginApp((app) => {
     id: "crew-chat",
     title: "Crew thread",
     icon: "MessageSquare",
-    tooltip: "Open a child crew thread beside this Pilot",
+    tooltip: "Watch and steer a crew thread live in the side panel",
     layout: "flush",
-    context: { kind: "thread" },
+    context: { kind: "panel" },
     availability: "action",
-    useVisible: ({ threadId }) => useIsPilotThread(threadId),
+    useVisible: ({ surface }) => useIsCrewPanelSurface(surface),
+    usePresentation: useCrewChatPresentation,
     component: CrewChatTab,
   });
 

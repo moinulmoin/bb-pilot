@@ -7,9 +7,16 @@ import {
   type KeyboardEvent,
   type ReactNode,
 } from "react";
-import { useBbNavigate, useRpc, type PluginNavPanelProps } from "@get-bb/plugin-sdk/app";
+import {
+  experimental_useAppPanel as useAppPanel,
+  experimental_usePanelTabs as usePanelTabs,
+  useBbNavigate,
+  useRpc,
+  type PluginNavPanelProps,
+} from "@get-bb/plugin-sdk/app";
 import { toast } from "sonner";
 import type {
+  DocsVaultStatus,
   LooseThreadSummary,
   PilotStatePayload,
   PilotSummary,
@@ -31,31 +38,35 @@ import {
   SECONDARY_BUTTON,
   StatusDot,
   TEXTAREA,
+  buildBbDocsHref,
   errorMessage,
-  formatDrivePath,
+  formatDocsPath,
   formatRelativeTime,
+  getCrewSideTabState,
+  openCrewSideTab,
   openPilotModal,
   parsePilotPath,
   sortPilots,
   statusLabel,
+  toggleCrewSideTab,
   usePilotState,
   type CrewMenuState,
   type OwnedProjectsValue,
   type PilotTab,
 } from "./shared.js";
 
-type DriveFileName = "PILOT.md" | "CREW.md" | "NOTES.md";
+type DocsFileName = "PILOT.md" | "CREW.md" | "NOTES.md";
 type CrewAction = "task" | "adopt" | null;
 
-const DRIVE_FILES: ReadonlyArray<{ name: DriveFileName; hint: string }> = [
-  { name: "NOTES.md", hint: "The living plan: active work, open decisions and next steps." },
+const DOCS_FILES: ReadonlyArray<{ name: DocsFileName; hint: string }> = [
+  { name: "NOTES.md", hint: "Living plan: active work, open decisions, and next steps." },
   { name: "PILOT.md", hint: "Rules and guardrails that only this Pilot reads." },
-  { name: "CREW.md", hint: "Standing rules given to every crew thread." },
+  { name: "CREW.md", hint: "Standing rules automatically injected into every crew thread." },
 ];
 
 const TABS: ReadonlyArray<{ id: PilotTab; label: string }> = [
   { id: "crew", label: "Crew" },
-  { id: "drive", label: "Drive" },
+  { id: "docs", label: "Docs" },
   { id: "settings", label: "Settings" },
 ];
 
@@ -186,13 +197,13 @@ function Onboarding({ state }: { state: PilotStatePayload }) {
       <div className="m-auto w-full max-w-md px-6 py-12">
         <h1 className="text-xl font-semibold tracking-tight">Put a Pilot in charge</h1>
         <p className="mt-2 text-sm leading-relaxed text-muted-foreground">
-          A Pilot is a long-lived thread that plans the work, hands it to crew threads and hears
-          back when they finish. It can look after one project or several.
+          Give a Pilot a mandate and one or more projects. It delegates work to crew threads across
+          any agent, watches them finish, and keeps momentum across sessions.
         </p>
         <p className="mt-3 text-sm leading-relaxed text-muted-foreground">
-          Its rules, plan and reports stay in{" "}
-          <span className="font-mono text-xs text-foreground">{state.settings.driveRoot}</span>,
-          outside your repositories.
+          Its rules, plan, and reports live as plain Markdown in{" "}
+          <span className="font-mono text-xs text-foreground">{state.settings.docsRoot}</span> —
+          outside git and ready for BB Docs.
         </p>
         <div className="mt-6 flex flex-wrap gap-2">
           <button
@@ -230,6 +241,7 @@ function PilotDetail({
   onChanged: () => Promise<void>;
 }) {
   const navigate = useBbNavigate();
+  const panel = useAppPanel();
   const [crewAction, setCrewAction] = useState<CrewAction>(null);
   const [menu, setMenu] = useState<CrewMenuState | null>(null);
   // Tabs stay mounted once opened so switching between them keeps unsaved edits.
@@ -357,9 +369,14 @@ function PilotDetail({
                 />
               </div>
             )}
-            {visited.has("drive") && (
-              <div hidden={tab !== "drive"}>
-                <DriveTab pilot={pilot} driveRoot={state.settings.driveRoot} />
+            {visited.has("docs") && (
+              <div hidden={tab !== "docs"}>
+                <DocsTab
+                  pilot={pilot}
+                  docsRoot={state.settings.docsRoot}
+                  initialVault={state.docsVault}
+                  onChanged={onChanged}
+                />
               </div>
             )}
             {visited.has("settings") && (
@@ -385,8 +402,9 @@ function PilotDetail({
       {/* Outside the @container element, whose containment would offset fixed positioning. */}
       <CrewContextMenu
         menu={menu}
-        canOpenInRightPanel={false}
+        canOpenInRightPanel
         onClose={() => setMenu(null)}
+        onOpenRightPanel={(id, title) => openCrewSideTab(panel, navigate, id, title)}
         onOpenSplit={(id) => navigate.toThread(id, { split: true })}
         onOpenFull={(id) => navigate.toThread(id)}
       />
@@ -411,6 +429,8 @@ function CrewTab({
 }) {
   const rpc = useRpc<typeof rpcContract>();
   const navigate = useBbNavigate();
+  const panel = useAppPanel();
+  const panelTabs = usePanelTabs();
   const [releasingId, setReleasingId] = useState<string | null>(null);
   const showProjects = pilot.projectIds.length > 1;
 
@@ -474,6 +494,7 @@ function CrewTab({
         <ul aria-label="Crew threads" className="divide-y divide-border">
           {pilot.crew.map((c) => {
             const label = c.title || c.id;
+            const tabState = getCrewSideTabState(panelTabs, c.id);
             return (
               <li
                 key={c.id}
@@ -485,9 +506,16 @@ function CrewTab({
               >
                 <button
                   type="button"
-                  title="Open beside this page"
-                  onClick={() => navigate.toThread(c.id, { split: true })}
-                  className="-ml-2 flex min-w-0 flex-1 items-center gap-3 rounded-md px-2 py-2 text-left transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  aria-pressed={tabState.active}
+                  title={
+                    tabState.active
+                      ? "Showing in side panel · Click to hide · Right-click for split or full screen"
+                      : "Open live in side panel · Right-click for split or full screen"
+                  }
+                  onClick={() => toggleCrewSideTab(panel, navigate, c.id, label)}
+                  className={`-ml-2 flex min-w-0 flex-1 items-center gap-3 rounded-md px-2 py-2 text-left transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
+                    tabState.active ? "bg-accent" : tabState.open ? "bg-accent/40" : ""
+                  }`}
                 >
                   <StatusDot status={c.status} />
                   <span className="min-w-0 flex-1">
@@ -706,25 +734,42 @@ function AdoptPicker({
   );
 }
 
-function DriveTab({ pilot, driveRoot }: { pilot: PilotSummary; driveRoot: string }) {
+function DocsTab({
+  pilot,
+  docsRoot,
+  initialVault,
+  onChanged,
+}: {
+  pilot: PilotSummary;
+  docsRoot: string;
+  initialVault: DocsVaultStatus;
+  onChanged: () => Promise<void>;
+}) {
   const rpc = useRpc<typeof rpcContract>();
-  const [file, setFile] = useState<DriveFileName>("NOTES.md");
+  const [file, setFile] = useState<DocsFileName>("NOTES.md");
   const [data, setData] = useState<{
-    files: Record<DriveFileName, string>;
+    files: Record<DocsFileName, string>;
     reports: string[];
     skills: string[];
+    docsVault: DocsVaultStatus;
   } | null>(null);
-  const [drafts, setDrafts] = useState<Partial<Record<DriveFileName, string>>>({});
+  const [drafts, setDrafts] = useState<Partial<Record<DocsFileName, string>>>({});
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const [connectingVault, setConnectingVault] = useState(false);
 
   const load = useCallback(async () => {
     try {
-      const res = await rpc.call("getDriveFiles", { threadId: pilot.threadId });
-      setData({ files: res.files, reports: res.reports, skills: res.skills });
+      const res = await rpc.call("getDocsFiles", { threadId: pilot.threadId });
+      setData({
+        files: res.files,
+        reports: res.reports,
+        skills: res.skills,
+        docsVault: res.docsVault,
+      });
       setError(null);
     } catch (err) {
-      setError(errorMessage(err, "Could not read the Drive."));
+      setError(errorMessage(err, "Could not read Pilot Docs."));
     }
   }, [rpc, pilot.threadId]);
 
@@ -732,12 +777,15 @@ function DriveTab({ pilot, driveRoot }: { pilot: PilotSummary; driveRoot: string
     void load();
   }, [load]);
 
-  const isDirty = (name: DriveFileName) =>
+  const isDirty = (name: DocsFileName) =>
     data !== null && drafts[name] !== undefined && drafts[name] !== data.files[name];
   const dirty = isDirty(file);
   const content = drafts[file] ?? data?.files[file] ?? "";
+  const vault = data?.docsVault ?? initialVault;
+  const openInDocsHref =
+    vault.connected && vault.vaultId ? buildBbDocsHref(vault.vaultId, pilot.docs, file) : null;
 
-  const clearDraft = (name: DriveFileName) =>
+  const clearDraft = (name: DocsFileName) =>
     setDrafts((prev) => {
       const { [name]: _discarded, ...rest } = prev;
       return rest;
@@ -746,13 +794,27 @@ function DriveTab({ pilot, driveRoot }: { pilot: PilotSummary; driveRoot: string
   const save = async () => {
     setSaving(true);
     try {
-      await rpc.call("saveDriveFile", { threadId: pilot.threadId, file, content });
+      await rpc.call("saveDocsFile", { threadId: pilot.threadId, file, content });
       setData((prev) => prev && { ...prev, files: { ...prev.files, [file]: content } });
       toast.success(`Saved ${file}`);
     } catch (err) {
       toast.error(errorMessage(err, `Could not save ${file}.`));
     } finally {
       setSaving(false);
+    }
+  };
+
+  const connectVault = async () => {
+    setConnectingVault(true);
+    try {
+      const nextVault = await rpc.call("connectDocsVault", null);
+      setData((prev) => (prev ? { ...prev, docsVault: nextVault } : prev));
+      toast.success(`Connected ${nextVault.vaultName ?? "Pilots"} vault in BB Docs`);
+      void onChanged();
+    } catch (err) {
+      toast.error(errorMessage(err, "Could not connect to BB Docs."));
+    } finally {
+      setConnectingVault(false);
     }
   };
 
@@ -767,7 +829,7 @@ function DriveTab({ pilot, driveRoot }: { pilot: PilotSummary; driveRoot: string
     ) : (
       <div
         role="status"
-        aria-label="Loading Drive"
+        aria-label="Loading Docs"
         className="h-80 animate-pulse rounded-lg bg-muted/60 motion-reduce:animate-none"
       />
     );
@@ -776,8 +838,8 @@ function DriveTab({ pilot, driveRoot }: { pilot: PilotSummary; driveRoot: string
   return (
     <div>
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div role="group" aria-label="Drive files" className="flex gap-1">
-          {DRIVE_FILES.map(({ name }) => (
+        <div role="group" aria-label="Pilot Docs" className="flex gap-1">
+          {DOCS_FILES.map(({ name }) => (
             <button
               key={name}
               type="button"
@@ -800,7 +862,23 @@ function DriveTab({ pilot, driveRoot }: { pilot: PilotSummary; driveRoot: string
             </button>
           ))}
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          {openInDocsHref ? (
+            <a href={openInDocsHref} className={SECONDARY_BUTTON}>
+              <Icon name="ExternalLink" className="size-3.5" aria-hidden />
+              Open in Docs
+            </a>
+          ) : vault.available ? (
+            <button
+              type="button"
+              disabled={connectingVault}
+              onClick={() => void connectVault()}
+              className={SECONDARY_BUTTON}
+            >
+              <Icon name="FileText" className="size-3.5" aria-hidden />
+              {connectingVault ? "Connecting…" : "Connect BB Docs"}
+            </button>
+          ) : null}
           {dirty ? (
             <button type="button" onClick={() => clearDraft(file)} className={GHOST_BUTTON}>
               Discard changes
@@ -822,7 +900,7 @@ function DriveTab({ pilot, driveRoot }: { pilot: PilotSummary; driveRoot: string
       </div>
 
       <p className="mt-3 text-sm text-muted-foreground">
-        {DRIVE_FILES.find((f) => f.name === file)?.hint}
+        {DOCS_FILES.find((f) => f.name === file)?.hint}
       </p>
       {error && <p className="mt-2 text-sm text-destructive">{error}</p>}
       <textarea
@@ -836,18 +914,52 @@ function DriveTab({ pilot, driveRoot }: { pilot: PilotSummary; driveRoot: string
       />
 
       <div className="mt-8 grid gap-6 @lg:grid-cols-2">
-        <DriveFolder title="Reports" files={data.reports} empty="No reports yet." />
-        <DriveFolder title="Skills" files={data.skills} empty="No Pilot-specific skills yet." />
+        <DocsFolder
+          title="Reports"
+          files={data.reports}
+          empty="No reports yet."
+          vaultId={vault.connected ? vault.vaultId : null}
+          pilotDocs={pilot.docs}
+          subdir="reports"
+        />
+        <DocsFolder
+          title="Skills"
+          files={data.skills}
+          empty="No Pilot-specific skills yet."
+          vaultId={vault.connected ? vault.vaultId : null}
+          pilotDocs={pilot.docs}
+          subdir="skills"
+        />
       </div>
       <p className="mt-8 break-all text-xs text-muted-foreground">
         Stored in{" "}
-        <span className="font-mono">{formatDrivePath(pilot.driveDir, driveRoot, pilot.drive)}</span>
+        <span className="font-mono">{formatDocsPath(pilot.docsDir, docsRoot, pilot.docs)}</span>
+        {vault.connected && vault.vaultName ? (
+          <>
+            {" "}
+            · synced with BB Docs vault <span className="text-foreground">{vault.vaultName}</span>
+          </>
+        ) : null}
       </p>
     </div>
   );
 }
 
-function DriveFolder({ title, files, empty }: { title: string; files: string[]; empty: string }) {
+function DocsFolder({
+  title,
+  files,
+  empty,
+  vaultId,
+  pilotDocs,
+  subdir,
+}: {
+  title: string;
+  files: string[];
+  empty: string;
+  vaultId: string | null;
+  pilotDocs: string;
+  subdir: string;
+}) {
   return (
     <section>
       <h2 className="text-sm font-medium text-foreground">{title}</h2>
@@ -857,7 +969,16 @@ function DriveFolder({ title, files, empty }: { title: string; files: string[]; 
         <ul className="mt-1.5 space-y-1 font-mono text-xs text-muted-foreground">
           {files.map((name) => (
             <li key={name} title={name} className="truncate">
-              {name}
+              {vaultId ? (
+                <a
+                  href={buildBbDocsHref(vaultId, pilotDocs, `${subdir}/${name}`)}
+                  className="hover:text-foreground hover:underline"
+                >
+                  {name}
+                </a>
+              ) : (
+                name
+              )}
             </li>
           ))}
         </ul>
@@ -983,7 +1104,7 @@ function SettingsTab({
       <section className="mt-12 border-t border-border pt-6">
         <h2 className="text-sm font-medium text-foreground">Turn back into a thread</h2>
         <p className="mt-1 text-sm text-muted-foreground">
-          The conversation and every Drive file are kept. Crew threads stay nested under it.
+          The conversation and all Pilot Docs are kept. Crew threads stay nested under it.
         </p>
         <div className="mt-3 flex gap-2">
           {confirmDemote ? (

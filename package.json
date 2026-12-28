@@ -1,7 +1,7 @@
 {
   "name": "bb-pilot",
-  "version": "0.3.3",
-  "description": "Long-lived project Pilots for bb — coordinate crew threads from a dedicated Pilots section with an external Drive outside git.",
+  "version": "0.4.0",
+  "description": "Always-on project leads for bb — delegate to crew threads across any agent, watch them live in side-panel tabs, and keep Markdown docs outside git.",
   "license": "MIT",
   "homepage": "https://github.com/moinulmoin/bb-pilot#readme",
   "bugs": {
@@ -32,12 +32,12 @@
     "LICENSE"
   ],
   "engines": {
-    "bb": ">=0.52",
-    "bbPluginSdk": ">=0.6.255"
+    "bb": ">=0.52.1",
+    "bbPluginSdk": ">=0.6.343"
   },
   "bb": {
     "name": "Pilot",
-    "description": "Long-lived project Pilots for bb — coordinate crew threads from a dedicated Pilots section with an external Drive outside git.",
+    "description": "Always-on project leads for bb — delegate to crew threads across any agent, watch them live in side-panel tabs, and keep Markdown docs outside git.",
     "branding": {
       "icon": "./assets/icon.svg"
     },
@@ -68,7 +68,7 @@
     "zod": "^4.6.5"
   },
   "devDependencies": {
-    "@get-bb/plugin-sdk": "0.6.255",
+    "@get-bb/plugin-sdk": "0.6.343",
     "@types/node": "^22.20.5",
     "@types/react": "^19.3.3",
     "@types/react-dom": "^19.3.0",

@@ -17,6 +17,11 @@ import {
   experimental_useProviders as useProviders,
   useRealtime,
   useRpc,
+  type BbNavigate,
+  type ExperimentalPanelController,
+  type ExperimentalPanelTabs,
+  type ExperimentalTabReference,
+  type JsonValue,
 } from "@get-bb/plugin-sdk/app";
 import { toast } from "sonner";
 import type { PilotStatePayload, PilotSummary, ProjectSummary, rpcContract } from "../../server.js";
@@ -69,12 +74,152 @@ function shortenHome(path: string): string {
   return path.replace(/^\/(?:Users|home)\/[^/]+/u, "~");
 }
 
-export function formatDrivePath(driveDir: string, driveRoot: string, drive: string): string {
-  const cleanRoot = driveRoot.trim().replace(/\/+$/u, "");
+export function formatDocsPath(docsDir: string, docsRoot: string, docs: string): string {
+  const cleanRoot = docsRoot.trim().replace(/\/+$/u, "");
   if (cleanRoot.startsWith("~")) {
-    return `${cleanRoot}/${drive}`;
+    return `${cleanRoot}/${docs}`;
   }
-  return shortenHome(driveDir);
+  return shortenHome(docsDir);
+}
+
+/** App-relative URL for opening a Pilot doc inside BB's built-in Docs plugin (`simple-notes`). */
+export function buildBbDocsHref(
+  vaultId: string,
+  pilotDocsSlug: string,
+  relativePath?: string,
+): string {
+  const segments = [
+    vaultId,
+    pilotDocsSlug,
+    ...(relativePath ? relativePath.split("/") : []),
+  ]
+    .filter(Boolean)
+    .map((segment) => encodeURIComponent(segment));
+  return `/plugins/simple-notes/docs/${segments.join("/")}`;
+}
+
+export const CREW_CHAT_TAB_REF: ExperimentalTabReference & { availability: "action" } = {
+  id: "crew-chat",
+  context: { kind: "panel" },
+  availability: "action",
+};
+
+export const PILOT_CREW_TAB_REF: ExperimentalTabReference & { availability: "fixed" } = {
+  id: "pilot-crew",
+  context: { kind: "thread" },
+  availability: "fixed",
+};
+
+export function parseCrewChatParams(
+  params: JsonValue | null,
+): { childThreadId: string; title?: string } | null {
+  if (!params || typeof params !== "object" || Array.isArray(params)) return null;
+  const raw = params as Record<string, JsonValue>;
+  const childThreadId = typeof raw.childThreadId === "string" ? raw.childThreadId.trim() : "";
+  if (!childThreadId) return null;
+  const title = typeof raw.title === "string" ? raw.title.trim() : undefined;
+  return { childThreadId, title };
+}
+
+export function liveCrewTabStatus(status: string): string | null {
+  switch (status) {
+    case "active":
+    case "running":
+    case "starting":
+      return "running";
+    case "error":
+    case "failed":
+      return "error";
+    default:
+      return null;
+  }
+}
+
+function findOpenCrewTab(panel: ExperimentalPanelController, childId: string) {
+  const state = panel.getTabs();
+  const existing = state.tabs.find(
+    (tab) =>
+      tab.detail.kind === "plugin" &&
+      tab.detail.tab.id === CREW_CHAT_TAB_REF.id &&
+      parseCrewChatParams(tab.detail.params)?.childThreadId === childId,
+  );
+  return { state, existing };
+}
+
+/** Opens or focuses a crew thread in the right side panel; falls back to split pane if unavailable. */
+export function openCrewSideTab(
+  panel: ExperimentalPanelController,
+  navigate: BbNavigate,
+  childId: string,
+  childTitle: string,
+): void {
+  const { existing } = findOpenCrewTab(panel, childId);
+  if (existing && panel.selectTab(existing.key)) return;
+  const opened = panel.openTab({
+    tab: CREW_CHAT_TAB_REF,
+    key: childId,
+    params: { childThreadId: childId, title: childTitle },
+    title: childTitle || "Crew thread",
+  });
+  if (!opened) {
+    navigate.toThread(childId, { split: true });
+  }
+}
+
+/** Toggles a crew thread in the right side panel when it is already active, or opens/focuses it. */
+export function toggleCrewSideTab(
+  panel: ExperimentalPanelController,
+  navigate: BbNavigate,
+  childId: string,
+  childTitle: string,
+): void {
+  const { state, existing } = findOpenCrewTab(panel, childId);
+  if (existing) {
+    if (state.open && state.selectedKey === existing.key) {
+      if (panel.close()) return;
+    } else if (panel.selectTab(existing.key)) {
+      return;
+    }
+  }
+  const toggled = panel.toggleTab({
+    tab: CREW_CHAT_TAB_REF,
+    key: childId,
+    params: { childThreadId: childId, title: childTitle },
+    title: childTitle || "Crew thread",
+  });
+  if (!toggled) {
+    navigate.toThread(childId, { split: true });
+  }
+}
+
+/** Reports whether a crew thread is currently open (and/or selected) in the surface's side panel. */
+export function getCrewSideTabState(
+  panelTabs: ExperimentalPanelTabs,
+  childThreadId: string,
+): { open: boolean; active: boolean } {
+  for (const tab of panelTabs.tabs) {
+    if (tab.detail.kind !== "plugin" || tab.detail.tab.id !== CREW_CHAT_TAB_REF.id) continue;
+    const parsed = parseCrewChatParams(tab.detail.params);
+    if (parsed?.childThreadId === childThreadId) {
+      return {
+        open: true,
+        active: panelTabs.open && panelTabs.selectedKey === tab.key,
+      };
+    }
+  }
+  return { open: false, active: false };
+}
+
+export function findCrewInState(
+  state: PilotStatePayload | null,
+  childThreadId: string,
+): { crew: PilotSummary["crew"][number]; pilot: PilotSummary } | null {
+  if (!state) return null;
+  for (const pilot of state.pilots) {
+    const crew = pilot.crew.find((c) => c.id === childThreadId);
+    if (crew) return { crew, pilot };
+  }
+  return null;
 }
 
 export function formatRelativeTime(ts: number): string {
@@ -306,11 +451,16 @@ export function sortPilots(pilots: readonly PilotSummary[]): PilotSummary[] {
   return [...pilots].sort((a, b) => a.name.localeCompare(b.name) || a.createdAt - b.createdAt);
 }
 
-export type PilotTab = "crew" | "drive" | "settings";
+export type PilotTab = "crew" | "docs" | "settings";
 
 export function parsePilotPath(subPath: string): { pilotId: string | null; tab: PilotTab } {
   const [rawId, rawTab] = subPath.split("/").filter(Boolean);
-  const tab = rawTab === "drive" || rawTab === "settings" ? rawTab : "crew";
+  const tab: PilotTab =
+    rawTab === "docs" || rawTab === "drive"
+      ? "docs"
+      : rawTab === "settings"
+        ? "settings"
+        : "crew";
   return { pilotId: rawId ? decodeURIComponent(rawId) : null, tab };
 }
 

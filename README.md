@@ -4,18 +4,18 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
 [![bb plugin](https://img.shields.io/badge/bb-plugin-black.svg)](https://getbb.app/marketplace)
 
-**A long-lived Pilot for every project in [bb](https://getbb.app).**
+**Always-on project leads for [bb](https://getbb.app).**
 
-Inspired by [Capy Captains](https://docs.capy.ai/captains), `bb-pilot` gives each of your repositories a dedicated, long-lived **Pilot** thread that sits in its own native **`Pilots`** sidebar section above **`Threads`**, delegates work across any agent or model you already use in bb (Claude Code, Codex, Antigravity, Devin, omp, Pi, or any ACP agent), and keeps its rules, plans, and reports in an external **Pilot Drive** outside git.
+Give a **Pilot** a mandate and one or more projects. It sits in its own native **`Pilots`** sidebar section above **`Threads`**, delegates work to crew threads across any agent you already use in bb (Claude Code, Codex, Antigravity, Devin, omp, Pi, or any ACP agent), lets you watch and steer crew threads live in side-panel tabs, and keeps its rules, plans, and reports as plain Markdown **Pilot Docs** outside git.
 
-Built natively on bb's stable Plugin SDK — inheriting bb's own thread trees, `bb docs`, `bb tasks`, `bb memory`, and `bb thread section` instead of fighting or duplicating them.
+Built natively on bb's Plugin SDK — composing directly with bb's thread trees, `bb docs`, `bb tasks`, `bb memory`, and `bb thread section`.
 
 ![Pilots panel and dedicated sidebar section](./screenshots/pilots-panel.png)
 
 <details>
-<summary>More screenshots (Drive editor & New Pilot creator)</summary>
+<summary>More screenshots (Docs editor & New Pilot creator)</summary>
 
-![Inline Drive editor for PILOT.md, CREW.md, and NOTES.md](./screenshots/pilot-drive-editor.png)
+![Inline Docs editor for PILOT.md, CREW.md, and NOTES.md](./screenshots/pilot-drive-editor.png)
 ![New Pilot creator modal](./screenshots/new-pilot-modal.png)
 
 </details>
@@ -25,21 +25,21 @@ Built natively on bb's stable Plugin SDK — inheriting bb's own thread trees, `
 ## Why Pilots?
 
 Single coding threads work great for one bug or one PR, but real projects outgrow one thread fast:
-- Context bloats when planning, implementation, review, and debugging happen in the same window.
+- Context bloats when planning, implementation, review, and debugging share one window.
 - Running 4–10 parallel threads leaves *you* acting as the human copy-paste router between them.
 - Putting orchestration prompts or working notes inside git pollutes commits and leaks orchestrator instructions into every worker agent.
 
 **With `bb-pilot`:**
-- **One (or more) Pilots per project** — each with its own name (defaults to `Pilot`), optional icon (built-in icon, emoji, or your own PNG, JPEG, WebP or SVG), and description/mandate.
-- **Several projects per Pilot** — attach any number of bb projects, choose which one new crew threads use by default, and adopt threads from all of them.
-- **Dedicated `Pilots` section in your sidebar** — uses bb's native thread sections (`bb.sdk.threadSections`), sitting cleanly above `Threads` with crew threads nested right underneath. No forced auto-pinning.
+- **One (or more) Pilots per project** — each with its own name (defaults to `Pilot`), optional icon (built-in icon, emoji, or uploaded PNG/JPEG/WebP/SVG), and mandate.
+- **Multi-project ownership + folder picker** — attach any number of bb projects, autocomplete local paths (`/` or `~`), or pick any folder from Finder, choose a default project, and adopt threads across all attached projects.
+- **Dedicated `Pilots` sidebar section** — uses bb's native thread sections (`bb.sdk.threadSections`), sitting cleanly above `Threads` with crew threads nested right underneath.
+- **Live side-panel crew tabs** — click any crew thread from a Pilot thread header, the side-panel **Crew** tab, or the **Pilots** page to watch and steer it live in BB's right side panel. Open crew tabs show live titles and running/error status right in BB's tab strip.
+- **Pilot Docs + native BB Docs bridge** (`~/Pilots/` by default) — plain Markdown files outside git (`PILOT.md`, `CREW.md`, `NOTES.md`, `reports/`, `skills/`). Edit inline in the **Docs** tab, connect `~/Pilots` as a BB Docs vault in one click, and jump straight into BB's native Docs editor with **Open in Docs**.
 - **Scoped instruction injection (`bb.agents.configure`):**
-  - **Pilot threads** receive `_global/PILOT-SKILL.md`, `_global/ROUTING.md`, `<drive>/PILOT.md`, and `<drive>/NOTES.md`.
-  - **Child crew threads** spawned or adopted by that Pilot receive **only** `<drive>/CREW.md` (when non-empty).
+  - **Pilot threads** receive `_global/PILOT-SKILL.md`, `_global/ROUTING.md`, `<docs>/PILOT.md`, and `<docs>/NOTES.md`.
+  - **Child crew threads** spawned or adopted by that Pilot receive **only** `<docs>/CREW.md` (when non-empty).
   - **Ordinary threads and side-chats** receive nothing.
-- **External Pilot Drive outside git** (`~/Pilots/` by default) — plain Markdown files mountable directly as a `bb docs` vault for live editing, `@`-mentions, and agent collaboration, plus an inline Drive editor right inside the **Pilots** panel.
-- **Native bb UI (`Pilots` panel + Command Palette):** create a Pilot for any bb project, inspect live crew threads, adopt or release existing threads, edit `PILOT.md` / `CREW.md` / `NOTES.md`, update Pilot identity, or demote back to an ordinary thread without losing history.
-- **Automatic crew wakeups:** encourages spawning crew threads with bb's native `--parent-notifications auto`, so bb wakes the Pilot automatically when crew threads finish or need input.
+- **Automatic crew wakeups:** guides Pilots to spawn crew threads with bb's native `--parent-notifications auto`, so bb wakes the Pilot automatically when crew threads finish or need input.
 - **Works with your own machine & subscriptions:** zero cloud VM lock-in, zero extra git worktrees by default (`project-checkout`).
 
 ---
@@ -55,7 +55,7 @@ bb plugin install https://github.com/moinulmoin/bb-pilot
 Or pin a release tag:
 
 ```sh
-bb plugin install git:https://github.com/moinulmoin/bb-pilot.git@v0.2.0
+bb plugin install git:https://github.com/moinulmoin/bb-pilot.git@v0.4.0
 ```
 
 ### From npm
@@ -74,10 +74,10 @@ bb plugin build
 bb plugin install .
 ```
 
-*(Optional)* Mount your Pilot Drive as a native `bb docs` vault so you can also browse, search, and `@`-mention Pilot files from any thread:
+*(Optional)* Connect Pilot Docs to BB's built-in **Docs** plugin by clicking **Connect BB Docs** in any Pilot's **Docs** tab, or via CLI:
 
 ```sh
-bb docs vault-add Pilots ~/Pilots <your-host-id>
+bb docs vault-add Pilots ~/Pilots
 ```
 
 ---
@@ -85,10 +85,10 @@ bb docs vault-add Pilots ~/Pilots <your-host-id>
 ## Quickstart
 
 ### In the bb UI
-1. Click **`+`** on the **`Pilots`** sidebar section, or open **Pilots** from bb's navigation rail and click **`+ New Pilot`** (**`New Pilot`** is also in the Command Palette).
-2. Attach one or more bb projects and mark the default.
-3. Choose a **Name** (defaults to `Pilot`), optional **Icon**, **Description**, **Provider / Model**, and click **Create Pilot**.
-4. Your Pilot opens immediately inside the **`Pilots`** section above **`Threads`**. Talk to it like a lead engineer: ask it to plan work, spawn crew threads across your preferred models, review diffs, and keep `NOTES.md` updated.
+1. Open **Pilots** from bb's navigation rail and click **New Pilot** (or run **New Pilot** from the Command Palette).
+2. Attach one or more bb projects (or type a local path / click **Choose folder…** to add one on the spot).
+3. Choose a **Name**, optional **Icon**, **Mandate**, **Agent / Model**, and click **Create Pilot**.
+4. Talk to your Pilot like a lead engineer: ask it to plan work, spawn crew threads across your preferred models, review diffs, and keep `NOTES.md` updated. Click any crew chip to watch and steer it live in the side panel.
 
 ### From the CLI
 
@@ -108,36 +108,36 @@ bb pilot adopt --pilot thr_pilot1 --thread thr_worker9
 # Release a crew thread back to loose Threads
 bb pilot release --thread thr_worker9
 
-# Turn a Pilot back into an ordinary thread (preserves history & Drive files)
+# Turn a Pilot back into an ordinary thread (preserves history & Docs)
 bb pilot demote --thread thr_pilot1
 
 # List active Pilots and their crew counts
 bb pilot list
 
-# Inspect a Pilot's external Drive
-bb pilot drive --thread thr_pilot1
+# Inspect a Pilot's Docs folder and BB Docs vault status
+bb pilot docs --thread thr_pilot1
 ```
 
 ---
 
-## External Pilot Drive Layout
+## Pilot Docs Layout
 
-All Pilot files live outside your git repositories (default `~/Pilots`):
+All Pilot Docs live outside your git repositories (default `~/Pilots`):
 
 ```text
 ~/Pilots/
   _global/
     PILOT-SKILL.md   # Optional global workflow rules for all Pilots
     ROUTING.md       # Optional global provider/model routing defaults
-  <drive>/
-    PILOT.md         # Pilot-only rules & overrides (crew never sees this)
+  <docs>/
+    PILOT.md         # Pilot-only rules & guardrails (crew never sees this)
     CREW.md          # Standing rules injected into every crew thread
     NOTES.md         # Living plan, open decisions, and handoff state
     reports/         # Standalone worker reports, audits, and handoffs
     skills/          # Optional per-Pilot checklists and procedures
 ```
 
-Any agent in bb can read or update Drive files directly, and you can edit `PILOT.md`, `CREW.md`, and `NOTES.md` live from the **Pilots** panel or `bb docs`. Because `bb-pilot` reads them dynamically on session start and resume, changes take effect without reloading the plugin.
+Any agent in bb can read or update Pilot Docs directly, and you can edit them inline in the **Docs** tab or jump straight into BB Docs via **Open in Docs**. Because `bb-pilot` reads them dynamically on session start and resume, changes take effect without reloading the plugin.
 
 ---
 
@@ -147,8 +147,8 @@ Configure global defaults in **Settings → Plugins → Pilot** (or via `bb plug
 
 | Setting | Default | Description |
 |---|---|---|
-| `driveRoot` | `~/Pilots` | Folder outside git for `_global/` and per-Pilot Drives. |
-| `docsVaultName` | `pilots` | Optional `bb docs` vault ID pointing at `driveRoot`. |
+| `driveRoot` | `~/Pilots` | Folder outside git storing `_global/` and per-Pilot Markdown docs. |
+| `docsVaultName` | `pilots` | BB Docs vault ID pointing at your Pilot Docs directory (used for **Open in Docs**). |
 | `sectionName` | `Pilots` | Native bb sidebar section name above `Threads` (blank disables). |
 | `autoPin` | `false` | Auto-pin newly created/promoted Pilots (off by default when using a section). |
 | `defaultProvider` | `""` | Optional default provider ID (blank uses bb's project default). |
@@ -157,14 +157,14 @@ Configure global defaults in **Settings → Plugins → Pilot** (or via `bb plug
 | `defaultPermissionMode` | `full` | Default permission mode (`full`, `accept-edits`, `auto`). |
 | `defaultEnvironment` | `project-checkout` | Default environment provider (`project-checkout` avoids extra worktrees). |
 
-Per-Pilot identity (**name**, **emoji/icon**, **description**) lives on each Pilot individually — never hardcoded globally.
+Per-Pilot identity (**name**, **icon**, **mandate**, **owned projects**) lives on each Pilot individually — never hardcoded globally.
 
 ---
 
 ## Works With Native bb Plugins
 
-`bb-pilot` intentionally stays lean and composes with bb's official plugins:
-- **Docs (`bb docs`)** — mount `~/Pilots` as a vault for full Markdown editing and `@`-mentions.
+`bb-pilot` stays focused and composes with bb's official plugins:
+- **Docs (`bb docs`)** — full Markdown editing, `@`-mentions, and diff proposals on `~/Pilots`.
 - **Tasks (`bb tasks`)** — track multi-step project issues and link them to crew threads.
 - **Memory (`bb memory`)** — persist durable cross-thread facts across all providers.
 - **MCP Gateway (`bb mcp-gateway`)** — share external tools across every Pilot and crew provider.
@@ -179,10 +179,6 @@ npm run typecheck
 npm run build
 npm run check:publish
 ```
-
-To list on the public [bb Marketplace](https://getbb.app/marketplace):
-1. Push this repo publicly on GitHub with the topic `bb-plugin` and push a semver tag (`v0.2.0`), **or** publish to npm (`npm publish`) with the `bb-plugin` keyword.
-2. Run `bb plugin publish --check` to verify every marketplace check passes.
 
 ## License
 

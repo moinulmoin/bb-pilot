@@ -1,7 +1,9 @@
-import { existsSync } from "node:fs";
-import { readdir, stat } from "node:fs/promises";
+import { execFile } from "node:child_process";
+import { existsSync, mkdirSync } from "node:fs";
+import { readdir, realpath, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, join } from "node:path";
+import { promisify } from "node:util";
 import {
   PluginCliError,
   cliCommand,
@@ -11,19 +13,22 @@ import {
 } from "@get-bb/plugin-sdk";
 import { z } from "zod";
 import {
-  DRIVE_EDITABLE_FILES,
+  DOCS_EDITABLE_FILES,
   buildCrewInstructions,
   buildPilotInstructions,
-  ensureDriveScaffold,
+  ensureDocsScaffold,
   expandHome,
-  isValidDriveName,
-  listDriveArtifacts,
-  readDriveFile,
-  resolveDrivePaths,
-  sanitizeDriveName,
-  writeDriveFile,
+  isValidDocsName,
+  listDocsArtifacts,
+  readDocsFile,
+  resolveDocsPaths,
+  sanitizeDocsName,
+  writeDocsFile,
   type OwnedProjectRow,
-} from "./src/drive.js";
+} from "./src/docs.js";
+
+const execFileAsync = promisify(execFile);
+const DOCS_VAULT_CACHE_TTL_MS = 30_000;
 import { PILOT_ICON_MAX_CHARS, parsePilotIcon } from "./src/icon.js";
 
 const PILOT_INDEX_KV_KEY = "pilot-threads-v1";
@@ -44,7 +49,7 @@ interface OwnedProjects {
 }
 
 interface PilotRecord extends OwnedProjects {
-  drive: string;
+  docs: string;
   name: string;
   icon: string;
   description: string;
@@ -196,8 +201,8 @@ const pilotSummarySchema = z.object({
   model: z.string().nullable(),
   sectionId: z.string().nullable(),
   pinned: z.boolean(),
-  drive: z.string(),
-  driveDir: z.string(),
+  docs: z.string(),
+  docsDir: z.string(),
   createdAt: z.number(),
   updatedAt: z.number(),
   crew: z.array(crewThreadSummarySchema),
@@ -228,7 +233,15 @@ const looseThreadSummarySchema = z.object({
   updatedAt: z.number(),
 });
 
-const editableFileSchema = z.enum(DRIVE_EDITABLE_FILES);
+const editableFileSchema = z.enum(DOCS_EDITABLE_FILES);
+
+const docsVaultStatusSchema = z.object({
+  available: z.boolean(),
+  connected: z.boolean(),
+  vaultId: z.string().nullable(),
+  vaultName: z.string().nullable(),
+  docsRoot: z.string(),
+});
 
 const getStateOutputSchema = z.object({
   pilots: z.array(pilotSummarySchema),
@@ -241,8 +254,9 @@ const getStateOutputSchema = z.object({
       name: z.string(),
     })
     .nullable(),
+  docsVault: docsVaultStatusSchema,
   settings: z.object({
-    driveRoot: z.string(),
+    docsRoot: z.string(),
     docsVaultName: z.string(),
     sectionName: z.string(),
     autoPin: z.boolean(),
@@ -258,17 +272,19 @@ export type PilotSummary = z.infer<typeof pilotSummarySchema>;
 export type ProjectSummary = z.infer<typeof projectSummarySchema>;
 export type ProviderSummary = z.infer<typeof providerSummarySchema>;
 export type LooseThreadSummary = z.infer<typeof looseThreadSummarySchema>;
+export type DocsVaultStatus = z.infer<typeof docsVaultStatusSchema>;
 const threadContextOutputSchema = z.discriminatedUnion("kind", [
   z.object({
     kind: z.literal("pilot"),
     pilot: pilotSummarySchema,
-    driveRoot: z.string(),
+    docsRoot: z.string(),
+    docsVault: docsVaultStatusSchema,
   }),
   z.object({
     kind: z.literal("crew"),
     parentPilotThreadId: z.string(),
     parentPilotName: z.string(),
-    drive: z.string(),
+    docs: z.string(),
   }),
   z.object({
     kind: z.literal("unconfigured-in-section"),
@@ -350,7 +366,7 @@ export const rpcContract = defineRpcContract({
         name: z.string().max(80).optional(),
         icon: pilotIconSchema.optional(),
         description: z.string().max(600).optional(),
-        drive: z.string().max(64).optional(),
+        docs: z.string().max(64).optional(),
         providerId: z.string().optional(),
         model: z.string().optional(),
         reasoningLevel: z.string().optional(),
@@ -387,8 +403,8 @@ export const rpcContract = defineRpcContract({
       defaultProjectId: z.string().nullable(),
       sectionId: z.string().nullable(),
       sectionName: z.string().nullable(),
-      drive: z.string(),
-      driveDir: z.string(),
+      docs: z.string(),
+      docsDir: z.string(),
       createdFiles: z.array(z.string()),
     }),
   },
@@ -422,7 +438,7 @@ export const rpcContract = defineRpcContract({
         name: z.string().max(80).optional(),
         icon: pilotIconSchema.optional(),
         description: z.string().max(600).optional(),
-        drive: z.string().max(64).optional(),
+        docs: z.string().max(64).optional(),
         sectionName: z.string().optional(),
         noSection: z.boolean().optional(),
         pin: z.boolean().optional(),
@@ -440,8 +456,8 @@ export const rpcContract = defineRpcContract({
       defaultProjectId: z.string().nullable(),
       sectionId: z.string().nullable(),
       sectionName: z.string().nullable(),
-      drive: z.string(),
-      driveDir: z.string(),
+      docs: z.string(),
+      docsDir: z.string(),
       createdFiles: z.array(z.string()),
     }),
   },
@@ -493,15 +509,16 @@ export const rpcContract = defineRpcContract({
       threadId: z.string(),
     }),
   },
-  getDriveFiles: {
+  getDocsFiles: {
     input: z
       .object({
         threadId: z.string().min(1),
       })
       .strict(),
     output: z.object({
-      drive: z.string(),
-      driveDir: z.string(),
+      docs: z.string(),
+      docsDir: z.string(),
+      docsVault: docsVaultStatusSchema,
       files: z.object({
         "PILOT.md": z.string(),
         "CREW.md": z.string(),
@@ -511,7 +528,7 @@ export const rpcContract = defineRpcContract({
       skills: z.array(z.string()),
     }),
   },
-  saveDriveFile: {
+  saveDocsFile: {
     input: z
       .object({
         threadId: z.string().min(1),
@@ -524,6 +541,10 @@ export const rpcContract = defineRpcContract({
       savedPath: z.string(),
     }),
   },
+  connectDocsVault: {
+    input: z.null(),
+    output: docsVaultStatusSchema,
+  },
 });
 
 
@@ -531,15 +552,15 @@ export default async function plugin(bb: BbPluginApi) {
   const settingsDef = bb.settings.define({
     driveRoot: {
       type: "string",
-      label: "Pilot Drive directory",
+      label: "Pilot Docs directory",
       description:
-        "Directory outside git storing _global/ and per-Pilot folders (also mountable as a bb Docs vault).",
+        "Folder outside git storing _global/ and per-Pilot Markdown docs (connects directly to BB Docs).",
       default: "~/Pilots",
     },
     docsVaultName: {
       type: "string",
-      label: "Docs vault ID",
-      description: "Optional bb Docs vault ID pointing at the Pilot Drive directory.",
+      label: "BB Docs vault ID",
+      description: "BB Docs vault pointing at your Pilot Docs directory (used for Open in Docs links).",
       default: "pilots",
     },
     sectionName: {
@@ -591,10 +612,105 @@ export default async function plugin(bb: BbPluginApi) {
   });
 
   let currentSettings = await settingsDef.get();
+  let cachedDocsVault: { value: DocsVaultStatus; expiresAt: number } | null = null;
   settingsDef.onChange((next) => {
     currentSettings = next;
+    cachedDocsVault = null;
     bb.realtime.publish("pilots:changed", { reason: "settings" });
   });
+
+  function resolveBbCliBin(): string {
+    if (process.env.BB_CLI_BIN?.trim()) return process.env.BB_CLI_BIN.trim();
+    const installed = join(homedir(), ".bb", "bin", "bb");
+    return existsSync(installed) ? installed : "bb";
+  }
+
+  async function canonicalPath(input: string): Promise<string> {
+    const expanded = normalizeFolderPath(expandHome(input));
+    return normalizeFolderPath(await realpath(expanded).catch(() => expanded));
+  }
+
+  interface RawDocsVault {
+    id: string;
+    name: string;
+    hostId: string | null;
+    rootPath: string;
+  }
+
+  async function listBbDocsVaults(): Promise<{ available: boolean; vaults: RawDocsVault[] }> {
+    try {
+      const { stdout } = await execFileAsync(resolveBbCliBin(), ["docs", "vaults", "--json"], {
+        timeout: 4_000,
+      });
+      const parsed = JSON.parse(stdout) as unknown;
+      if (!Array.isArray(parsed)) return { available: true, vaults: [] };
+      const vaults = parsed.filter(
+        (v): v is RawDocsVault =>
+          Boolean(v) &&
+          typeof v === "object" &&
+          typeof (v as RawDocsVault).id === "string" &&
+          typeof (v as RawDocsVault).rootPath === "string",
+      );
+      return { available: true, vaults };
+    } catch {
+      return { available: false, vaults: [] };
+    }
+  }
+
+  async function resolveDocsVaultStatus(forceRefresh = false): Promise<DocsVaultStatus> {
+    const now = Date.now();
+    if (!forceRefresh && cachedDocsVault && cachedDocsVault.expiresAt > now) {
+      return cachedDocsVault.value;
+    }
+    const docsRoot = expandHome(currentSettings.driveRoot);
+    const wantedId = currentSettings.docsVaultName.trim().toLowerCase();
+    const { available, vaults } = await listBbDocsVaults();
+    let matched: RawDocsVault | undefined;
+    if (available && vaults.length > 0) {
+      const targetRoot = await canonicalPath(docsRoot);
+      for (const vault of vaults) {
+        if ((await canonicalPath(vault.rootPath)) === targetRoot) {
+          matched = vault;
+          break;
+        }
+      }
+      if (!matched && wantedId) {
+        matched = vaults.find((v) => v.id.toLowerCase() === wantedId);
+      }
+    }
+    const value: DocsVaultStatus = {
+      available,
+      connected: Boolean(matched),
+      vaultId: matched?.id ?? null,
+      vaultName: matched?.name ?? null,
+      docsRoot,
+    };
+    cachedDocsVault = { value, expiresAt: now + DOCS_VAULT_CACHE_TTL_MS };
+    return value;
+  }
+
+  async function connectDocsVaultCore(): Promise<DocsVaultStatus> {
+    const docsRoot = expandHome(currentSettings.driveRoot);
+    mkdirSync(docsRoot, { recursive: true });
+    const existing = await resolveDocsVaultStatus(true);
+    if (existing.connected) return existing;
+
+    const rawName = currentSettings.docsVaultName.trim();
+    const vaultLabel = rawName
+      ? rawName.charAt(0).toUpperCase() + rawName.slice(1)
+      : "Pilots";
+    const hostId = await resolveLocalHostId().catch(() => null);
+    const args = ["docs", "vault-add", vaultLabel, docsRoot, ...(hostId ? [hostId] : []), "--json"];
+    try {
+      await execFileAsync(resolveBbCliBin(), args, { timeout: 6_000 });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      throw new Error(`Could not connect Pilot Docs to BB Docs: ${msg}`);
+    }
+    const updated = await resolveDocsVaultStatus(true);
+    bb.realtime.publish("pilots:changed", { reason: "docs-vault-connected" });
+    return updated;
+  }
 
   const pilotIndex = new Map<string, PilotRecord>();
 
@@ -607,14 +723,21 @@ export default async function plugin(bb: BbPluginApi) {
   }
 
   async function loadPilotIndex(): Promise<void> {
-    const saved = await bb.storage.kv.get<Record<string, Partial<PilotRecord>>>(PILOT_INDEX_KV_KEY);
+    const saved = await bb.storage.kv.get<
+      Record<string, Partial<PilotRecord> & { drive?: unknown }>
+    >(PILOT_INDEX_KV_KEY);
     if (!saved || typeof saved !== "object") return;
     let migrated = false;
     for (const [threadId, rec] of Object.entries(saved)) {
-      if (rec && isValidDriveName(rec.drive)) {
-        migrated ||= !Array.isArray(rec.projectIds);
+      const folder = isValidDocsName(rec?.docs)
+        ? rec.docs
+        : isValidDocsName(rec?.drive)
+          ? rec.drive
+          : null;
+      if (rec && folder) {
+        migrated ||= !Array.isArray(rec.projectIds) || !isValidDocsName(rec.docs);
         pilotIndex.set(threadId, {
-          drive: rec.drive,
+          docs: folder,
           ...normalizeOwnedProjects(rec),
           name: typeof rec.name === "string" && rec.name.trim() ? rec.name.trim() : "Pilot",
           icon: sanitizePilotIcon(rec.icon),
@@ -828,9 +951,13 @@ export default async function plugin(bb: BbPluginApi) {
 
     const meta = context.pluginMetadata;
     const role = typeof meta.role === "string" ? meta.role : null;
-    const metaDrive = isValidDriveName(meta.drive) ? meta.drive : null;
+    const metaDocs = isValidDocsName(meta.docs)
+      ? meta.docs
+      : isValidDocsName(meta.drive)
+        ? meta.drive
+        : null;
 
-    if (role === "pilot" && metaDrive) {
+    if (role === "pilot" && metaDocs) {
       const existing = pilotIndex.get(context.thread.id);
       const pilotName =
         existing?.name ??
@@ -847,7 +974,7 @@ export default async function plugin(bb: BbPluginApi) {
         });
       if (!existing) {
         pilotIndex.set(context.thread.id, {
-          drive: metaDrive,
+          docs: metaDocs,
           projectIds: owned.projectIds,
           defaultProjectId: owned.defaultProjectId,
           projectId: owned.projectId,
@@ -858,8 +985,8 @@ export default async function plugin(bb: BbPluginApi) {
         });
       }
       const instructions = buildPilotInstructions({
-        driveRoot: currentSettings.driveRoot,
-        driveName: metaDrive,
+        docsRoot: currentSettings.driveRoot,
+        docsName: metaDocs,
         pilotName,
         pilotDescription,
         projects: describeOwnedProjects(owned),
@@ -875,12 +1002,12 @@ export default async function plugin(bb: BbPluginApi) {
     const parentRecord = context.thread.parentThreadId
       ? pilotIndex.get(context.thread.parentThreadId) ?? null
       : null;
-    const crewDrive = role === "crew" && metaDrive ? metaDrive : parentRecord?.drive ?? null;
+    const crewDocs = role === "crew" && metaDocs ? metaDocs : parentRecord?.docs ?? null;
 
-    if (crewDrive) {
+    if (crewDocs) {
       const instructions = buildCrewInstructions({
-        driveRoot: currentSettings.driveRoot,
-        driveName: crewDrive,
+        docsRoot: currentSettings.driveRoot,
+        docsName: crewDocs,
         pilotName: parentRecord?.name,
       });
       if (instructions) {
@@ -964,16 +1091,16 @@ export default async function plugin(bb: BbPluginApi) {
     };
   }
 
-  function deriveDriveSlug(projectName: string, pilotName: string, override?: string): string {
-    if (override?.trim()) return sanitizeDriveName(override);
+  function deriveDocsSlug(projectName: string, pilotName: string, override?: string): string {
+    if (override?.trim()) return sanitizeDocsName(override);
     const cleanPilot = pilotName.trim();
     if (!cleanPilot || cleanPilot.toLowerCase() === "pilot") {
-      return sanitizeDriveName(projectName);
+      return sanitizeDocsName(projectName);
     }
     if (cleanPilot.toLowerCase().includes(projectName.toLowerCase())) {
-      return sanitizeDriveName(cleanPilot);
+      return sanitizeDocsName(cleanPilot);
     }
-    return sanitizeDriveName(`${projectName}-${cleanPilot}`);
+    return sanitizeDocsName(`${projectName}-${cleanPilot}`);
   }
 
   async function createPilotCore(args: {
@@ -983,7 +1110,7 @@ export default async function plugin(bb: BbPluginApi) {
     name?: string;
     icon?: string;
     description?: string;
-    drive?: string;
+    docs?: string;
     providerId?: string;
     model?: string;
     reasoningLevel?: string;
@@ -1019,9 +1146,9 @@ export default async function plugin(bb: BbPluginApi) {
     const name = args.name?.trim() || "Pilot";
     const icon = args.icon?.trim() || "";
     const description = args.description?.trim() || "";
-    const driveName = deriveDriveSlug(project.name, name, args.drive);
+    const docsName = deriveDocsSlug(project.name, name, args.docs);
 
-    const { paths, created } = ensureDriveScaffold(currentSettings.driveRoot, driveName, {
+    const { paths, created } = ensureDocsScaffold(currentSettings.driveRoot, docsName, {
       projectName: project.name,
       pilotName: name === "Pilot" ? `${project.name} Pilot` : name,
       description,
@@ -1043,8 +1170,8 @@ export default async function plugin(bb: BbPluginApi) {
       owned.projectIds.length > 1
         ? `You are now active as ${title}. You own ${owned.projectIds.length} projects; ${project.name} is the default.`
         : `You are now active as ${title} for project ${project.name}.`,
-      description ? `Role & scope: ${description}` : "",
-      `Confirm you can see your external Pilot Drive at ${paths.driveDir}, review NOTES.md, and wait for instructions.`,
+      description ? `Mandate: ${description}` : "",
+      `Confirm you can read your Pilot Docs at ${paths.docsDir}, review NOTES.md, and wait for instructions.`,
     ].filter(Boolean);
     const prompt = args.prompt?.trim() || defaultPromptLines.join("\n");
 
@@ -1087,7 +1214,7 @@ export default async function plugin(bb: BbPluginApi) {
         : {}),
       pluginMetadata: {
         role: "pilot",
-        drive: driveName,
+        docs: docsName,
         name,
         icon: compactIcon(icon),
         description,
@@ -1111,7 +1238,7 @@ export default async function plugin(bb: BbPluginApi) {
           });
 
     await savePilotRecord(spawned.id, {
-      drive: driveName,
+      docs: docsName,
       ...owned,
       name,
       icon,
@@ -1135,8 +1262,8 @@ export default async function plugin(bb: BbPluginApi) {
       sectionId: section?.id ?? null,
       sectionName: section?.name ?? null,
       pinned,
-      drive: driveName,
-      driveDir: paths.driveDir,
+      docs: docsName,
+      docsDir: paths.docsDir,
       createdFiles: created,
     };
   }
@@ -1146,7 +1273,7 @@ export default async function plugin(bb: BbPluginApi) {
     name?: string;
     icon?: string;
     description?: string;
-    drive?: string;
+    docs?: string;
     sectionName?: string;
     noSection?: boolean;
     pin?: boolean;
@@ -1161,11 +1288,11 @@ export default async function plugin(bb: BbPluginApi) {
     const icon = args.icon !== undefined ? args.icon.trim() : existing?.icon ?? "";
     const description =
       args.description !== undefined ? args.description.trim() : existing?.description ?? "";
-    const driveName = args.drive?.trim()
-      ? sanitizeDriveName(args.drive)
-      : existing?.drive ?? deriveDriveSlug(project.name, name);
+    const docsName = args.docs?.trim()
+      ? sanitizeDocsName(args.docs)
+      : existing?.docs ?? deriveDocsSlug(project.name, name);
 
-    const { paths, created } = ensureDriveScaffold(currentSettings.driveRoot, driveName, {
+    const { paths, created } = ensureDocsScaffold(currentSettings.driveRoot, docsName, {
       projectName: project.name,
       pilotName: name,
       description,
@@ -1176,7 +1303,7 @@ export default async function plugin(bb: BbPluginApi) {
       threadId: args.threadId,
       set: {
         role: "pilot",
-        drive: driveName,
+        docs: docsName,
         name,
         icon: compactIcon(icon),
         description,
@@ -1205,7 +1332,7 @@ export default async function plugin(bb: BbPluginApi) {
     }
 
     await savePilotRecord(args.threadId, {
-      drive: driveName,
+      docs: docsName,
       projectIds: owned.projectIds,
       defaultProjectId: owned.defaultProjectId,
       projectId: owned.projectId,
@@ -1227,8 +1354,8 @@ export default async function plugin(bb: BbPluginApi) {
       defaultProjectId: owned.defaultProjectId,
       sectionId: section?.id ?? null,
       sectionName: section?.name ?? null,
-      drive: driveName,
-      driveDir: paths.driveDir,
+      docs: docsName,
+      docsDir: paths.docsDir,
       createdFiles: created,
     };
   }
@@ -1269,7 +1396,7 @@ export default async function plugin(bb: BbPluginApi) {
       threadId: args.threadId,
       set: {
         role: "pilot",
-        drive: existing.drive,
+        docs: existing.docs,
         name,
         icon: compactIcon(icon),
         description,
@@ -1308,6 +1435,7 @@ export default async function plugin(bb: BbPluginApi) {
         threadId,
         remove: [
           "role",
+          "docs",
           "drive",
           "name",
           "icon",
@@ -1432,8 +1560,8 @@ export default async function plugin(bb: BbPluginApi) {
       model: null,
       sectionId: thread.sectionId ?? null,
       pinned: Boolean(thread.pinnedAt),
-      drive: rec.drive,
-      driveDir: resolveDrivePaths(currentSettings.driveRoot, rec.drive).driveDir,
+      docs: rec.docs,
+      docsDir: resolveDocsPaths(currentSettings.driveRoot, rec.docs).docsDir,
       createdAt: rec.createdAt,
       updatedAt: thread.updatedAt,
       crew: [...crew]
@@ -1452,11 +1580,12 @@ export default async function plugin(bb: BbPluginApi) {
   }
 
   async function getFullState() {
-    const [projectSummaries, providers, activeThreads, section] = await Promise.all([
+    const [projectSummaries, providers, activeThreads, section, docsVault] = await Promise.all([
       refreshProjects(),
       bb.sdk.providers.list({}),
       listActiveThreads(),
       findPilotSection(),
+      resolveDocsVaultStatus(),
     ]);
     activeThreads.sort((a, b) => b.updatedAt - a.updatedAt);
 
@@ -1512,8 +1641,9 @@ export default async function plugin(bb: BbPluginApi) {
       providers: providerSummaries,
       looseThreads,
       section,
+      docsVault,
       settings: {
-        driveRoot: currentSettings.driveRoot,
+        docsRoot: currentSettings.driveRoot,
         docsVaultName: currentSettings.docsVaultName,
         sectionName: currentSettings.sectionName,
         autoPin: currentSettings.autoPin,
@@ -1544,18 +1674,20 @@ export default async function plugin(bb: BbPluginApi) {
     async getThreadContext({ threadId }) {
       const rec = pilotIndex.get(threadId);
       if (rec) {
-        const [thread, crew] = await Promise.all([
+        const [thread, crew, docsVault] = await Promise.all([
           bb.sdk.threads.get({ threadId }),
           bb.sdk.threads.list({
             parentThreadId: threadId,
             archived: false,
             limit: THREAD_PAGE_SIZE,
           }),
+          resolveDocsVaultStatus(),
           refreshProjects(),
         ]);
         return {
           kind: "pilot" as const,
-          driveRoot: currentSettings.driveRoot,
+          docsRoot: currentSettings.driveRoot,
+          docsVault,
           pilot: toPilotSummary(thread, rec, crew),
         };
       }
@@ -1569,7 +1701,7 @@ export default async function plugin(bb: BbPluginApi) {
               kind: "crew" as const,
               parentPilotThreadId: thread.parentThreadId,
               parentPilotName: parentRec.name,
-              drive: parentRec.drive,
+              docs: parentRec.docs,
             };
           }
         }
@@ -1617,7 +1749,7 @@ export default async function plugin(bb: BbPluginApi) {
         name: input.name,
         icon: input.icon,
         description: input.description,
-        drive: input.drive,
+        docs: input.docs,
         providerId: input.providerId,
         model: input.model,
         reasoningLevel: input.reasoningLevel,
@@ -1648,8 +1780,8 @@ export default async function plugin(bb: BbPluginApi) {
         defaultProjectId: res.defaultProjectId,
         sectionId: res.sectionId,
         sectionName: res.sectionName,
-        drive: res.drive,
-        driveDir: res.driveDir,
+        docs: res.docs,
+        docsDir: res.docsDir,
         createdFiles: res.createdFiles,
       };
     },
@@ -1671,42 +1803,49 @@ export default async function plugin(bb: BbPluginApi) {
     async releaseThread({ threadId }) {
       return releaseThreadCore(threadId);
     },
-    async getDriveFiles({ threadId }) {
+    async getDocsFiles({ threadId }) {
       const rec = pilotIndex.get(threadId);
       if (!rec) {
         throw new Error(`Pilot not found for thread ${threadId}`);
       }
-      const paths = resolveDrivePaths(currentSettings.driveRoot, rec.drive);
-      const artifacts = listDriveArtifacts(currentSettings.driveRoot, rec.drive);
+      const [paths, artifacts, docsVault] = await Promise.all([
+        resolveDocsPaths(currentSettings.driveRoot, rec.docs),
+        listDocsArtifacts(currentSettings.driveRoot, rec.docs),
+        resolveDocsVaultStatus(),
+      ]);
       return {
-        drive: rec.drive,
-        driveDir: paths.driveDir,
+        docs: rec.docs,
+        docsDir: paths.docsDir,
+        docsVault,
         files: {
-          "PILOT.md": readDriveFile(currentSettings.driveRoot, rec.drive, "PILOT.md"),
-          "CREW.md": readDriveFile(currentSettings.driveRoot, rec.drive, "CREW.md"),
-          "NOTES.md": readDriveFile(currentSettings.driveRoot, rec.drive, "NOTES.md"),
+          "PILOT.md": readDocsFile(currentSettings.driveRoot, rec.docs, "PILOT.md"),
+          "CREW.md": readDocsFile(currentSettings.driveRoot, rec.docs, "CREW.md"),
+          "NOTES.md": readDocsFile(currentSettings.driveRoot, rec.docs, "NOTES.md"),
         },
         reports: artifacts.reports,
         skills: artifacts.skills,
       };
     },
-    async saveDriveFile({ threadId, file, content }) {
+    async saveDocsFile({ threadId, file, content }) {
       const rec = pilotIndex.get(threadId);
       if (!rec) {
         throw new Error(`Pilot not found for thread ${threadId}`);
       }
-      const savedPath = writeDriveFile(currentSettings.driveRoot, rec.drive, file, content);
+      const savedPath = writeDocsFile(currentSettings.driveRoot, rec.docs, file, content);
       return { file, savedPath };
+    },
+    async connectDocsVault() {
+      return connectDocsVaultCore();
     },
   });
 
   bb.cli.register(
     defineCli({
       name: "pilot",
-      summary: "Manage long-lived Pilot threads and their external Drives",
+      summary: "Manage always-on Pilot threads, crew delegation, and Pilot Docs",
       commands: {
         start: cliCommand({
-          summary: "Start a Pilot thread with an external Drive folder in the Pilots section",
+          summary: "Start a Pilot thread in the Pilots section with its own Markdown docs",
           options: {
             project: {
               type: "string",
@@ -1724,11 +1863,11 @@ export default async function plugin(bb: BbPluginApi) {
             },
             description: {
               type: "string",
-              description: "Short description of what this Pilot owns and manages",
+              description: "Mandate — what this Pilot owns and keeps moving",
             },
-            drive: {
+            docs: {
               type: "string",
-              description: "External Drive folder name under driveRoot (auto-derived if omitted)",
+              description: "Docs folder name under the Pilot Docs directory (auto-derived if omitted)",
             },
             provider: {
               type: "string",
@@ -1788,7 +1927,7 @@ export default async function plugin(bb: BbPluginApi) {
               name: options.name,
               icon: parseCliIcon(options.icon),
               description: options.description,
-              drive: options.drive,
+              docs: options.docs,
               providerId: options.provider,
               model: options.model,
               reasoningLevel: options.reasoning,
@@ -1810,9 +1949,9 @@ export default async function plugin(bb: BbPluginApi) {
               `Project: ${payload.projectName} (${payload.projectId})`,
               `Provider: ${payload.providerId ?? "(project default)"}${payload.model ? ` · ${payload.model}` : ""}`,
               `Section: ${payload.sectionName ? `${payload.sectionName} (${payload.sectionId})` : "(none)"}`,
-              `Drive: ${payload.driveDir}`,
+              `Docs: ${payload.docsDir}`,
             ];
-            if (payload.description) lines.push(`Description: ${payload.description}`);
+            if (payload.description) lines.push(`Mandate: ${payload.description}`);
             if (payload.createdFiles.length > 0) {
               lines.push(
                 `Scaffolded: ${payload.createdFiles.map((p) => p.split("/").at(-1)).join(", ")}`,
@@ -1823,7 +1962,7 @@ export default async function plugin(bb: BbPluginApi) {
         }),
 
         promote: cliCommand({
-          summary: "Promote an existing thread into a Pilot with an external Drive",
+          summary: "Promote an existing thread into a Pilot with its own Markdown docs",
           options: {
             thread: {
               type: "string",
@@ -1839,11 +1978,11 @@ export default async function plugin(bb: BbPluginApi) {
             },
             description: {
               type: "string",
-              description: "Short description of what this Pilot owns",
+              description: "Mandate — what this Pilot owns",
             },
-            drive: {
+            docs: {
               type: "string",
-              description: "External Drive folder name (defaults to project slug)",
+              description: "Docs folder name under the Pilot Docs directory (defaults to project slug)",
             },
             section: {
               type: "string",
@@ -1880,7 +2019,7 @@ export default async function plugin(bb: BbPluginApi) {
               name: options.name,
               icon: parseCliIcon(options.icon),
               description: options.description,
-              drive: options.drive,
+              docs: options.docs,
               sectionName: options.section,
               noSection: options["no-section"],
               pin: options.pin,
@@ -1893,13 +2032,13 @@ export default async function plugin(bb: BbPluginApi) {
             const sectionSuffix = payload.sectionName ? `, section: ${payload.sectionName}` : "";
             return {
               exitCode: 0,
-              stdout: `Promoted ${threadId} to Pilot "${payload.name}" (drive: ${payload.driveDir}${sectionSuffix})\nNote: updated instructions take effect on the next session start/resume.\n`,
+              stdout: `Promoted ${threadId} to Pilot "${payload.name}" (docs: ${payload.docsDir}${sectionSuffix})\nNote: updated instructions take effect on the next session start/resume.\n`,
             };
           },
         }),
 
         demote: cliCommand({
-          summary: "Turn a Pilot back into an ordinary thread (preserves history and Drive files)",
+          summary: "Turn a Pilot back into an ordinary thread (preserves history and Docs)",
           options: {
             thread: {
               type: "string",
@@ -1928,7 +2067,7 @@ export default async function plugin(bb: BbPluginApi) {
             }
             return {
               exitCode: 0,
-              stdout: `Demoted ${threadId} back to an ordinary thread (chat history and Drive files preserved).\n`,
+              stdout: `Demoted ${threadId} back to an ordinary thread (chat history and Docs preserved).\n`,
             };
           },
         }),
@@ -1995,7 +2134,7 @@ export default async function plugin(bb: BbPluginApi) {
         }),
 
         list: cliCommand({
-          summary: "List active Pilot threads and their external Drives",
+          summary: "List active Pilot threads, crew counts, and Docs folders",
           options: {
             project: {
               type: "string",
@@ -2026,22 +2165,22 @@ export default async function plugin(bb: BbPluginApi) {
               const icon = parsePilotIcon(r.icon);
               const label = icon?.kind === "emoji" ? `${icon.text} ${r.name}` : r.name;
               const desc = r.description ? ` — ${r.description}` : "";
-              return `${r.threadId}  [${r.status}]  ${label} (${r.projects.map((p) => p.name).join(", ") || "no project"})  crew=${r.crew.length}  drive=${r.drive} (${r.providerId})${desc}`;
+              return `${r.threadId}  [${r.status}]  ${label} (${r.projects.map((p) => p.name).join(", ") || "no project"})  crew=${r.crew.length}  docs=${r.docs} (${r.providerId})${desc}`;
             });
             return { exitCode: 0, stdout: `${lines.join("\n")}\n` };
           },
         }),
 
-        drive: cliCommand({
-          summary: "Show a Pilot's external Drive path and files",
+        docs: cliCommand({
+          summary: "Show a Pilot's Docs folder, BB Docs vault status, and files",
           options: {
             thread: {
               type: "string",
               description: "Pilot thread ID (defaults to current thread)",
             },
-            drive: {
+            docs: {
               type: "string",
-              description: "Explicit Drive folder name",
+              description: "Explicit Docs folder name",
             },
             json: {
               type: "boolean",
@@ -2049,51 +2188,52 @@ export default async function plugin(bb: BbPluginApi) {
             },
           },
           async run({ options }, ctx) {
-            let driveName: string | null = null;
-            if (options.drive) {
-              driveName = sanitizeDriveName(options.drive);
+            let docsName: string | null = null;
+            if (options.docs) {
+              docsName = sanitizeDocsName(options.docs);
             } else {
               const tid = options.thread?.trim() || ctx.threadId?.trim();
               if (tid) {
                 const rec = pilotIndex.get(tid);
                 if (rec) {
-                  driveName = rec.drive;
+                  docsName = rec.docs;
                 } else {
                   const meta = await bb.sdk.threads.getPluginMetadata({ threadId: tid });
                   const rawMeta = meta.metadata;
-                  if (
-                    rawMeta &&
-                    typeof rawMeta === "object" &&
-                    "drive" in rawMeta &&
-                    isValidDriveName(rawMeta.drive)
-                  ) {
-                    driveName = rawMeta.drive;
+                  if (rawMeta && typeof rawMeta === "object") {
+                    const candidate =
+                      "docs" in rawMeta ? rawMeta.docs : "drive" in rawMeta ? rawMeta.drive : null;
+                    if (isValidDocsName(candidate)) {
+                      docsName = candidate;
+                    }
                   }
                 }
               }
             }
 
-            if (!driveName) {
+            const docsVault = await resolveDocsVaultStatus();
+
+            if (!docsName) {
               const root = expandHome(currentSettings.driveRoot);
               const payload = {
-                driveRoot: root,
-                docsVaultName: currentSettings.docsVaultName.trim() || null,
+                docsRoot: root,
+                docsVault,
               };
               if (options.json) {
                 return { exitCode: 0, stdout: `${JSON.stringify(payload, null, 2)}\n` };
               }
               return {
                 exitCode: 0,
-                stdout: `Pilot Drive root: ${root}\nPass --thread <pilot-id> or --drive <name> to inspect a specific Pilot.\n`,
+                stdout: `Pilot Docs root: ${root}\nBB Docs vault: ${docsVault.connected ? `${docsVault.vaultName} (${docsVault.vaultId})` : "not connected"}\nPass --thread <pilot-id> or --docs <name> to inspect a specific Pilot.\n`,
               };
             }
 
-            const paths = resolveDrivePaths(currentSettings.driveRoot, driveName);
-            const artifacts = listDriveArtifacts(currentSettings.driveRoot, driveName);
+            const paths = resolveDocsPaths(currentSettings.driveRoot, docsName);
+            const artifacts = listDocsArtifacts(currentSettings.driveRoot, docsName);
             const payload = {
-              drive: driveName,
-              driveDir: paths.driveDir,
-              docsVaultName: currentSettings.docsVaultName.trim() || null,
+              docs: docsName,
+              docsDir: paths.docsDir,
+              docsVault,
               files: {
                 globalSkill: {
                   path: paths.globalSkillPath,
@@ -2133,8 +2273,9 @@ export default async function plugin(bb: BbPluginApi) {
             }
 
             const lines = [
-              `Drive: ${driveName}`,
-              `Path: ${paths.driveDir}`,
+              `Docs: ${docsName}`,
+              `Path: ${paths.docsDir}`,
+              `BB Docs vault: ${docsVault.connected ? `${docsVault.vaultName} (${docsVault.vaultId})` : "not connected"}`,
               `PILOT.md: ${paths.pilotRulesPath} (${payload.files.pilotRules.exists ? "present" : "missing"})`,
               `CREW.md:  ${paths.crewRulesPath} (${payload.files.crewRules.exists ? "present" : "missing"})`,
               `NOTES.md: ${paths.notesPath} (${payload.files.notes.exists ? "present" : "missing"})`,

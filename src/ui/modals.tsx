@@ -126,7 +126,7 @@ export function CreatePilotForm({
   const [name, setName] = useState("");
   const [icon, setIcon] = useState("");
   const [description, setDescription] = useState("");
-  const [drive, setDrive] = useState("");
+  const [docs, setDocs] = useState("");
   const [providerId, setProviderId] = useState(settings.defaultProvider || providers[0]?.id || "");
   const [models, setModels] = useState<
     Array<{ id: string; displayName: string; isDefault: boolean; reasoningEfforts: string[] }>
@@ -183,7 +183,7 @@ export function CreatePilotForm({
         icon: icon.trim(),
         description: description.trim(),
         permissionMode,
-        ...(drive.trim() ? { drive: drive.trim() } : {}),
+        ...(docs.trim() ? { docs: docs.trim() } : {}),
         ...(providerId ? { providerId } : {}),
         ...(model ? { model } : {}),
         ...(reasoningLevel ? { reasoningLevel } : {}),
@@ -282,15 +282,15 @@ export function CreatePilotForm({
                 onChange={(e) => setPrompt(e.target.value)}
                 rows={2}
                 maxLength={8000}
-                placeholder="Opening message — leave blank to have the Pilot review its Drive and wait"
+                placeholder="Opening message — leave blank to have the Pilot review its Docs and wait"
                 className={SOFT_FIELD}
               />
               <input
                 type="text"
-                aria-label="Drive folder"
-                value={drive}
-                onChange={(e) => setDrive(e.target.value)}
-                placeholder="Drive folder — named after the project and Pilot"
+                aria-label="Docs folder"
+                value={docs}
+                onChange={(e) => setDocs(e.target.value)}
+                placeholder="Docs folder — named after the project and Pilot"
                 maxLength={64}
                 className={SOFT_FIELD}
               />
@@ -329,7 +329,7 @@ export function PromoteThreadForm({
   const [name, setName] = useState(threads[0]?.title || "Pilot");
   const [icon, setIcon] = useState("");
   const [description, setDescription] = useState("");
-  const [drive, setDrive] = useState("");
+  const [docs, setDocs] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -343,7 +343,7 @@ export function PromoteThreadForm({
         name: name.trim() || "Pilot",
         icon: icon.trim(),
         description: description.trim(),
-        ...(drive.trim() ? { drive: drive.trim() } : {}),
+        ...(docs.trim() ? { docs: docs.trim() } : {}),
       });
       toast.success(`${res.name} is now a Pilot`);
       onPromoted(threadId);
@@ -399,10 +399,10 @@ export function PromoteThreadForm({
           />
           <input
             type="text"
-            aria-label="Drive folder"
-            value={drive}
-            onChange={(e) => setDrive(e.target.value)}
-            placeholder="Drive folder (optional) — named after the project and Pilot"
+            aria-label="Docs folder"
+            value={docs}
+            onChange={(e) => setDocs(e.target.value)}
+            placeholder="Docs folder (optional) — named after the project and Pilot"
             maxLength={64}
             className={SOFT_FIELD}
           />

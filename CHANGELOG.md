@@ -2,6 +2,16 @@
 
 All notable changes to `bb-pilot` are documented in this file.
 
+## [0.4.0] - 2026-12-28
+
+### Added
+- **Live side-panel Crew tabs (`ThreadChat` + `usePresentation`):** click any crew thread from a Pilot thread header, the fixed side-panel Crew list, or the Pilots page to watch and steer it live in BB's right side panel. Open tabs reuse a stable per-thread key, highlight in the Pilot header and Crew list, and stream live titles and running/error status directly in BB's tab strip.
+- **`Open in Docs` & one-click BB Docs vault connection:** Pilot Docs (`PILOT.md`, `CREW.md`, `NOTES.md`, `reports/`, `skills/`) now link directly into BB's native **Docs** plugin (`simple-notes`), with a one-click **Connect BB Docs** button when `~/Pilots` isn't mounted as a vault yet.
+
+### Changed
+- **Renamed Pilot Drive → Pilot Docs:** clean cutover across the UI (`Docs` tab, `Docs folder`, `Open in Docs`), CLI (`bb pilot docs`, `--docs`), settings labels, agent instructions, and documentation. Existing Pilots migrate seamlessly with zero data loss.
+- **Refined plugin copy:** crisper user-facing descriptions across Marketplace metadata, onboarding, modals, settings, and CLI help.
+
 ## [0.3.3] - 2026-12-28
 
 ### Added
