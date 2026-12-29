@@ -2,6 +2,12 @@
 
 All notable changes to `bb-pilot` are documented in this file.
 
+## [0.6.2] - 2026-12-30
+
+### Changed
+- **Consistent `Description` wording:** replaced "Mandate" with "Description" across the UI, CLI help/output, `README.md`, and `PLUGIN_OVERVIEW.md` to match `--description`.
+- **Clean demo screenshots & Marketplace install docs:** refreshed all three listing screenshots using a clean demo workspace and documented installing directly from the bb Marketplace (`bb plugin install bb-pilot`).
+
 ## [0.6.1] - 2026-12-30
 
 ### Fixed
