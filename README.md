@@ -34,7 +34,7 @@ Single coding threads work great for one bug or one PR, but real projects outgro
 - **Multi-project ownership + folder picker** — attach any number of bb projects, autocomplete local paths (`/` or `~`), or pick any folder with the native folder picker, choose a default project, and adopt threads across all attached projects.
 - **Dedicated `Pilots` sidebar section** — uses bb's native thread sections (`bb.sdk.threadSections`), sitting cleanly above `Threads` with crew threads nested right underneath.
 - **Live side-panel crew tabs** — click any crew thread from a Pilot thread header, the side-panel **Crew** tab, or the **Pilots** page to watch and steer it live in BB's right side panel. Open crew tabs show live titles and running/error status right in BB's tab strip.
-- **Pilot Docs + native BB Docs bridge** (`~/Pilots/` by default) — plain Markdown files outside git (`PILOT.md`, `CREW.md`, `NOTES.md`, `reports/`, `skills/`). Edit inline in the **Docs** tab, connect `~/Pilots` as a BB Docs vault in one click, and jump straight into BB's native Docs editor with **Open in Docs**.
+- **Pilot Docs + native BB Docs bridge** (`~/Pilots/` by default) — plain Markdown files outside git (`PILOT.md`, `CREW.md`, `NOTES.md`, `reports/`, `skills/`). Edit inline in **Instructions & Docs**, connect `~/Pilots` as a BB Docs vault in one click, and jump straight into BB's native Docs editor with **Open in Docs**.
 - **Scoped instruction injection (`bb.agents.configure`):**
   - **Pilot threads** receive `_global/PILOT-SKILL.md`, `_global/ROUTING.md`, `<docs>/PILOT.md`, and `<docs>/NOTES.md`.
   - **Child crew threads** spawned or adopted by that Pilot receive `<docs>/CREW.md` and references to any shared `<docs>/skills/` procedures (when non-empty).
@@ -46,7 +46,15 @@ Single coding threads work great for one bug or one PR, but real projects outgro
 
 ## Install
 
-### From GitHub (recommended)
+### From the bb Marketplace (recommended)
+
+Open **Settings → Plugins → Marketplace** in bb and install **Pilot**, or run:
+
+```sh
+bb plugin install bb-pilot
+```
+
+### From GitHub
 
 ```sh
 bb plugin install https://github.com/moinulmoin/bb-pilot
@@ -74,7 +82,7 @@ bb plugin build
 bb plugin install .
 ```
 
-*(Optional)* Connect Pilot Docs to BB's built-in **Docs** plugin by clicking **Connect BB Docs** in any Pilot's **Docs** tab, or via CLI:
+*(Optional)* Connect Pilot Docs to BB's built-in **Docs** plugin by clicking **Connect BB Docs** in any Pilot's **Instructions & Docs** tab, or via CLI:
 
 ```sh
 bb docs vault-add Pilots ~/Pilots
@@ -143,7 +151,7 @@ All Pilot Docs live outside your git repositories (default `~/Pilots`):
     skills/          # Optional per-Pilot checklists and procedures
 ```
 
-Any agent running on the same host as your bb server can read or update Pilot Docs directly, and you can edit them inline in the **Docs** tab or jump straight into BB Docs via **Open in Docs**. Because `bb-pilot` reads them dynamically on session start and resume, changes take effect without reloading the plugin. *(Note: Pilot Docs are stored on the bb server machine's local filesystem; remote/multi-machine execution hosts cannot read those local paths directly.)*
+Any agent running on the same host as your bb server can read or update Pilot Docs directly, and you can edit them inline in **Instructions & Docs** or jump straight into BB Docs via **Open in Docs**. Because `bb-pilot` reads them dynamically on session start and resume, changes take effect without reloading the plugin. *(Note: Pilot Docs are stored on the bb server machine's local filesystem; remote/multi-machine execution hosts cannot read those local paths directly.)*
 
 ---
 
