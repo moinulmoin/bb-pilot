@@ -6,6 +6,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type HTMLAttributes,
   type KeyboardEvent as ReactKeyboardEvent,
   type ReactNode,
@@ -478,41 +479,87 @@ export function parsePilotPath(subPath: string): {
   return { pilotId: rawId ? decodeURIComponent(rawId) : null, draftId: null, tab };
 }
 
+type PilotStateRpc = ReturnType<typeof useRpc<typeof rpcContract>>;
+
+type PilotStateSnapshot = {
+  state: PilotStatePayload | null;
+  error: string | null;
+};
+
+const pilotStateStore = {
+  snapshot: { state: null, error: null } as PilotStateSnapshot,
+  dirty: false,
+  inflight: null as Promise<void> | null,
+  listeners: new Set<() => void>(),
+};
+
+function notifyPilotStateListeners(): void {
+  for (const listener of pilotStateStore.listeners) listener();
+}
+
+function fetchSharedPilotState(rpc: PilotStateRpc): Promise<void> {
+  pilotStateStore.dirty = true;
+  pilotStateStore.inflight ??= (async () => {
+    // Absorb same-tick calls from all mounted consumers before sending one RPC.
+    await null;
+    try {
+      while (pilotStateStore.dirty) {
+        pilotStateStore.dirty = false;
+        try {
+          const next = await rpc.call("getState", null);
+          pilotStateStore.snapshot = { state: next, error: null };
+        } catch (err) {
+          pilotStateStore.snapshot = {
+            state: pilotStateStore.snapshot.state,
+            error: errorMessage(err, "Could not reach bb."),
+          };
+        }
+        notifyPilotStateListeners();
+      }
+    } finally {
+      pilotStateStore.inflight = null;
+    }
+  })();
+  return pilotStateStore.inflight;
+}
+
 export function usePilotState(): {
   state: PilotStatePayload | null;
   error: string | null;
   refresh: () => Promise<void>;
 } {
   const rpc = useRpc<typeof rpcContract>();
-  const [state, setState] = useState<PilotStatePayload | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const requestId = useRef(0);
-  const latest = useRef<Promise<void>>(Promise.resolve());
 
-  // Resolves once the newest request has landed, even when this one was superseded.
-  const refresh = useCallback((): Promise<void> => {
-    const id = ++requestId.current;
-    const run = async () => {
-      try {
-        const next = await rpc.call("getState", null);
-        if (id !== requestId.current) return latest.current;
-        setState(next);
-        setError(null);
-      } catch (err) {
-        if (id !== requestId.current) return latest.current;
-        setError(errorMessage(err, "Could not reach bb."));
+  const subscribe = useCallback(
+    (listener: () => void) => {
+      const wasEmpty = pilotStateStore.listeners.size === 0;
+      pilotStateStore.listeners.add(listener);
+      // Refetch on first subscriber or after all consumers previously unmounted.
+      if (wasEmpty || pilotStateStore.snapshot.state === null) {
+        void fetchSharedPilotState(rpc);
       }
-    };
-    latest.current = run();
-    return latest.current;
+      return () => {
+        pilotStateStore.listeners.delete(listener);
+      };
+    },
+    [rpc],
+  );
+
+  const snapshot = useSyncExternalStore(
+    subscribe,
+    () => pilotStateStore.snapshot,
+    () => pilotStateStore.snapshot,
+  );
+
+  useRealtime("pilots:changed", () => {
+    void fetchSharedPilotState(rpc);
+  });
+
+  const refresh = useCallback((): Promise<void> => {
+    return fetchSharedPilotState(rpc);
   }, [rpc]);
 
-  useEffect(() => {
-    void refresh();
-  }, [refresh]);
-  useRealtime("pilots:changed", () => void refresh());
-
-  return { state, error, refresh };
+  return { state: snapshot.state, error: snapshot.error, refresh };
 }
 
 export type PilotModalKind = "create" | "promote";

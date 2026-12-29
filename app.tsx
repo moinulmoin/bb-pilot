@@ -1,7 +1,6 @@
 import {
   definePluginApp,
   experimental_THREAD_ACTION_GROUPS,
-  experimental_THREAD_CONTEXT_SEGMENT_GROUPS,
 } from "@get-bb/plugin-sdk/app";
 import { PilotOverlay } from "./src/ui/overlay.js";
 import { PilotsPanel } from "./src/ui/panel.js";
@@ -9,14 +8,11 @@ import { openPilotModal, usePilotState } from "./src/ui/shared.js";
 import { PilotsSidebar } from "./src/ui/sidebar.js";
 import {
   CrewChatTab,
-  PilotContextSegmentDetails,
-  PilotContextSegmentSummary,
   PilotCrewTab,
   PilotThreadHeaderRow,
   useCrewChatPresentation,
   useIsCrewPanelSurface,
   useIsPilotThread,
-  usePilotContextSegmentVisible,
 } from "./src/ui/thread.js";
 
 export default definePluginApp((app) => {
@@ -67,16 +63,6 @@ export default definePluginApp((app) => {
     id: "pilot-crew-bar",
     order: 10,
     component: PilotThreadHeaderRow,
-  });
-
-  app.slots.experimental_threadContextSegment({
-    id: "pilot-live-crew",
-    title: "Pilot crew status",
-    group: experimental_THREAD_CONTEXT_SEGMENT_GROUPS.thread,
-    order: 10,
-    useVisible: usePilotContextSegmentVisible,
-    summary: PilotContextSegmentSummary,
-    details: PilotContextSegmentDetails,
   });
 
   app.slots.experimental_tab({

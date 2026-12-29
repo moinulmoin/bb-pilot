@@ -806,10 +806,15 @@ export default async function plugin(bb: BbPluginApi) {
   });
 
   let currentSettings = await settingsDef.get();
-  let cachedDocsVault: { value: DocsVaultStatus; expiresAt: number } | null = null;
+  let cachedDocsVault: {
+    value: DocsVaultStatus;
+    rootMatchedVaultId: string | null;
+    expiresAt: number;
+  } | null = null;
   settingsDef.onChange((next) => {
     currentSettings = next;
     cachedDocsVault = null;
+    void resolveDocsVaultStatus(true).catch(() => {});
     bb.realtime.publish("pilots:changed", { reason: "settings" });
   });
 
@@ -859,11 +864,13 @@ export default async function plugin(bb: BbPluginApi) {
     const docsRoot = expandHome(currentSettings.driveRoot);
     const wantedId = currentSettings.docsVaultName.trim().toLowerCase();
     const { available, vaults } = await listBbDocsVaults();
+    let rootMatched: RawDocsVault | undefined;
     let matched: RawDocsVault | undefined;
     if (available && vaults.length > 0) {
       const targetRoot = await canonicalPath(docsRoot);
       for (const vault of vaults) {
         if ((await canonicalPath(vault.rootPath)) === targetRoot) {
+          rootMatched = vault;
           matched = vault;
           break;
         }
@@ -879,7 +886,11 @@ export default async function plugin(bb: BbPluginApi) {
       vaultName: matched?.name ?? null,
       docsRoot,
     };
-    cachedDocsVault = { value, expiresAt: now + DOCS_VAULT_CACHE_TTL_MS };
+    cachedDocsVault = {
+      value,
+      rootMatchedVaultId: rootMatched?.id ?? null,
+      expiresAt: now + DOCS_VAULT_CACHE_TTL_MS,
+    };
     return value;
   }
 
@@ -1308,7 +1319,7 @@ export default async function plugin(bb: BbPluginApi) {
         pilotName,
         pilotDescription,
         projects: describeOwnedProjects(owned),
-        docsVaultName: currentSettings.docsVaultName.trim() || undefined,
+        docsVaultName: cachedDocsVault?.rootMatchedVaultId ?? undefined,
         crew: liveCrew,
       });
       return {
@@ -2246,6 +2257,88 @@ export default async function plugin(bb: BbPluginApi) {
     }
   }
 
+  /** Best-effort continuity when rolling a Pilot to a fresh thread: retarget automations and copy explicit notification level. */
+  async function migrateRolloverIntegrations(
+    oldThreadId: string,
+    newThreadId: string,
+  ): Promise<void> {
+    // 1. Retarget any scheduled automations pointing at the old Pilot thread.
+    try {
+      const automations = await bb.sdk.plugins.callService({
+        service: "automations",
+        member: "list",
+        input: { targetThreadId: oldThreadId },
+        outputSchema: z.array(
+          z
+            .object({
+              id: z.string(),
+              projectId: z.string(),
+            })
+            .passthrough(),
+        ),
+      });
+      for (const item of automations) {
+        try {
+          await bb.sdk.plugins.callService({
+            service: "automations",
+            member: "update",
+            input: {
+              projectId: item.projectId,
+              automationId: item.id,
+              agent: {
+                target: {
+                  type: "target-thread",
+                  threadId: newThreadId,
+                },
+              },
+            },
+            outputSchema: z.unknown(),
+          });
+        } catch (err) {
+          bb.log.warn(
+            `Could not retarget automation ${item.id} on rollover: ${err instanceof Error ? err.message : String(err)}`,
+          );
+        }
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (!/not_found|not_running|not found|not running/i.test(msg)) {
+        bb.log.warn(`Could not check automations during rollover: ${msg}`);
+      }
+    }
+
+    // 2. Preserve an explicit per-thread push notification level (skip "inherit").
+    try {
+      const levelMap = await bb.sdk.plugins.callService({
+        service: "push-notifications/delivery",
+        member: "levels",
+        input: { keys: [oldThreadId] },
+        outputSchema: z.record(
+          z.string(),
+          z
+            .object({
+              own: z.enum(["inherit", "all", "input-only", "muted"]),
+            })
+            .passthrough(),
+        ),
+      });
+      const own = levelMap[oldThreadId]?.own;
+      if (own && own !== "inherit") {
+        await bb.sdk.plugins.callService({
+          service: "push-notifications/delivery",
+          member: "setLevel",
+          input: { threadId: newThreadId, level: own },
+          outputSchema: z.unknown(),
+        });
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (!/not_found|not_running|not found|not running/i.test(msg)) {
+        bb.log.warn(`Could not preserve notification level during rollover: ${msg}`);
+      }
+    }
+  }
+
   async function rolloverPilotCore(args: { threadId: string; handoffNote?: string }) {
     if (rolloversInFlight.has(args.threadId)) {
       throw new PluginCliError("A fresh session rollover is already in progress for this Pilot.", {
@@ -2394,6 +2487,9 @@ export default async function plugin(bb: BbPluginApi) {
           { code: "rollover_partial" },
         );
       }
+
+      // Carry over automations targeting the old Pilot and any explicit notification level.
+      await migrateRolloverIntegrations(args.threadId, spawned.id);
 
       // Clear role metadata FIRST so stale metadata can never resurrect the retired Pilot on resume.
       await bb.sdk.threads.updatePluginMetadata({
@@ -3292,4 +3388,7 @@ export default async function plugin(bb: BbPluginApi) {
       },
     }),
   );
+
+  // Prime Docs vault cache so synchronous agent configuration knows whether Pilot Docs is mounted.
+  void resolveDocsVaultStatus(true).catch(() => {});
 }

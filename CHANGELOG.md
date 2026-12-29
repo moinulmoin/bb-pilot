@@ -2,6 +2,16 @@
 
 All notable changes to `bb-pilot` are documented in this file.
 
+## [0.6.0] - 2026-12-29
+
+### Changed
+- **Removed duplicate above-composer crew bar (`experimental_threadContextSegment`):** BB core already displays an **Active child threads** banner (with inline child approvals) above the composer, so removing our duplicate segment eliminates stacked chrome while keeping the Pilot header pills and side-panel Crew tab clean.
+- **PR-style Docs proposals for Pilot self-edits:** when Pilot Docs is mounted as a BB Docs vault, Pilots now prefer `bb docs propose` for standing-rule updates to `<docs>/PILOT.md` and `<docs>/CREW.md` (keeping `NOTES.md` direct writes).
+
+### Fixed
+- **Rollover continuity:** rolling a Pilot to a fresh session now automatically retargets scheduled `automations` pointing at the old thread and preserves any explicit per-thread `push-notifications` level.
+- **Coalesced `usePilotState` store:** deduplicated `getState` RPCs across all mounted surfaces (sidebar, Pilot header, Crew tab, and open crew side-panel tabs) with a race-free `useSyncExternalStore` + dirty-loop refresh.
+
 ## [0.5.0] - 2026-12-28
 
 ### Added

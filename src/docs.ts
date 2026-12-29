@@ -464,7 +464,9 @@ export function buildPilotInstructions(opts: {
     `Pilot Docs (outside git): ${JSON.stringify(paths.docsDir)}`,
     vaultLine,
     `Files: PILOT.md (Pilot-only rules), CREW.md (rules read by every crew thread), NOTES.md (your living plan & state), reports/ (crew reports), skills/<name>/SKILL.md (reusable procedures).`,
-    `Self-maintenance: when the user first defines what you own (or refines your role), capture standing Pilot rules in PILOT.md, crew-wide rules in CREW.md, keep your plan current in NOTES.md, and update your one-line summary with \`bb pilot update --description "..."\`.`,
+    opts.docsVaultName
+      ? `Self-maintenance: update NOTES.md directly as your living plan & state, update your one-line summary with \`bb pilot update --description "..."\`, and when proposing standing-rule changes to \`${opts.docsName}/PILOT.md\` or \`${opts.docsName}/CREW.md\` prefer \`bb docs propose --vault ${JSON.stringify(opts.docsVaultName)}\` so the user can review and accept the diff — only write PILOT.md/CREW.md directly if the user explicitly asks you to.`
+      : `Self-maintenance: when the user first defines what you own (or refines your role), capture standing Pilot rules in PILOT.md, crew-wide rules in CREW.md, keep your plan current in NOTES.md, and update your one-line summary with \`bb pilot update --description "..."\`.`,
     `Stay thin: delegate coding, research, and tests to crew threads via \`bb thread spawn --project ${JSON.stringify(spawnProject)} --parent-self --parent-notifications auto ...\` so they wake you when done or blocked. Ask crew threads to save long findings in \`reports/\` and use \`bb thread tell\` / \`wait\` / \`output\`, \`bb tasks\`, and \`bb memory\` as needed.`,
   );
 
