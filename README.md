@@ -55,13 +55,13 @@ bb plugin install https://github.com/moinulmoin/bb-pilot
 Or pin a release tag:
 
 ```sh
-bb plugin install git:https://github.com/moinulmoin/bb-pilot.git@v0.4.0
+bb plugin install git:https://github.com/moinulmoin/bb-pilot.git@v0.6.0
 ```
 
-### From npm
+To update later:
 
 ```sh
-bb plugin install npm:bb-pilot
+bb plugin update bb-pilot
 ```
 
 ### From a local checkout
