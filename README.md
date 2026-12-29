@@ -31,13 +31,13 @@ Single coding threads work great for one bug or one PR, but real projects outgro
 
 **With `bb-pilot`:**
 - **One (or more) Pilots per project** — each with its own name (defaults to `Pilot`), optional icon (built-in icon, emoji, or uploaded PNG/JPEG/WebP/SVG), and mandate.
-- **Multi-project ownership + folder picker** — attach any number of bb projects, autocomplete local paths (`/` or `~`), or pick any folder from Finder, choose a default project, and adopt threads across all attached projects.
+- **Multi-project ownership + folder picker** — attach any number of bb projects, autocomplete local paths (`/` or `~`), or pick any folder with the native folder picker, choose a default project, and adopt threads across all attached projects.
 - **Dedicated `Pilots` sidebar section** — uses bb's native thread sections (`bb.sdk.threadSections`), sitting cleanly above `Threads` with crew threads nested right underneath.
 - **Live side-panel crew tabs** — click any crew thread from a Pilot thread header, the side-panel **Crew** tab, or the **Pilots** page to watch and steer it live in BB's right side panel. Open crew tabs show live titles and running/error status right in BB's tab strip.
 - **Pilot Docs + native BB Docs bridge** (`~/Pilots/` by default) — plain Markdown files outside git (`PILOT.md`, `CREW.md`, `NOTES.md`, `reports/`, `skills/`). Edit inline in the **Docs** tab, connect `~/Pilots` as a BB Docs vault in one click, and jump straight into BB's native Docs editor with **Open in Docs**.
 - **Scoped instruction injection (`bb.agents.configure`):**
   - **Pilot threads** receive `_global/PILOT-SKILL.md`, `_global/ROUTING.md`, `<docs>/PILOT.md`, and `<docs>/NOTES.md`.
-  - **Child crew threads** spawned or adopted by that Pilot receive **only** `<docs>/CREW.md` (when non-empty).
+  - **Child crew threads** spawned or adopted by that Pilot receive `<docs>/CREW.md` and references to any shared `<docs>/skills/` procedures (when non-empty).
   - **Ordinary threads and side-chats** receive nothing.
 - **Automatic crew wakeups:** guides Pilots to spawn crew threads with bb's native `--parent-notifications auto`, so bb wakes the Pilot automatically when crew threads finish or need input.
 - **Works with your own machine & subscriptions:** zero cloud VM lock-in, zero extra git worktrees by default (`project-checkout`).
@@ -55,7 +55,7 @@ bb plugin install https://github.com/moinulmoin/bb-pilot
 Or pin a release tag:
 
 ```sh
-bb plugin install git:https://github.com/moinulmoin/bb-pilot.git@v0.6.0
+bb plugin install git:https://github.com/moinulmoin/bb-pilot.git@v0.6.1
 ```
 
 To update later:
@@ -87,13 +87,13 @@ bb docs vault-add Pilots ~/Pilots
 ### In the bb UI
 1. Open **Pilots** from bb's navigation rail and click **New Pilot** (or run **New Pilot** from the Command Palette).
 2. Attach one or more bb projects (or type a local path / click **Choose folder…** to add one on the spot).
-3. Choose a **Name**, optional **Icon**, **Mandate**, **Agent / Model**, and click **Create Pilot**.
-4. Talk to your Pilot like a lead engineer: ask it to plan work, spawn crew threads across your preferred models, review diffs, and keep `NOTES.md` updated. Click any crew chip to watch and steer it live in the side panel.
+3. Choose a **Name**, optional **Icon**, and **Agent / Model / Permissions**, then click **Create Pilot** — this opens a quiet Draft Pilot Room without spending a turn until you send your first message.
+4. Send your first message (your goal, mandate, or task): the Pilot starts, keeps `NOTES.md` updated, and spawns crew threads across your preferred models. Click any crew pill in the header or the **Crew** tab to watch and steer it live in the side panel.
 
 ### From the CLI
 
 ```sh
-# Start a new Pilot for a project
+# Start a new Pilot for a project (optional: --provider, --model, --reasoning, --permission, --environment, --section, --pin)
 bb pilot start --project my-app --name "Pilot" --icon "🧭" --description "Owns roadmap, PR reviews, and releases"
 
 # Start a Pilot that owns several projects (the first is the default)
@@ -101,6 +101,12 @@ bb pilot start --project my-app --project my-api --name "Platform Pilot"
 
 # Promote an existing thread into a Pilot
 bb pilot promote --thread thr_abc123 --name "Mobile Pilot" --description "Owns the iOS & Android app"
+
+# Update a Pilot's name, one-line description, or icon
+bb pilot update --thread thr_pilot1 --description "Owns checkout, billing, and releases"
+
+# Roll a Pilot into a fresh session (reparents crew, archives old session, keeps Docs & automations)
+bb pilot rollover --thread thr_pilot1 --note "Continue PR review backlog"
 
 # Adopt an existing loose thread into a Pilot's crew
 bb pilot adopt --pilot thr_pilot1 --thread thr_worker9
@@ -137,7 +143,7 @@ All Pilot Docs live outside your git repositories (default `~/Pilots`):
     skills/          # Optional per-Pilot checklists and procedures
 ```
 
-Any agent in bb can read or update Pilot Docs directly, and you can edit them inline in the **Docs** tab or jump straight into BB Docs via **Open in Docs**. Because `bb-pilot` reads them dynamically on session start and resume, changes take effect without reloading the plugin.
+Any agent running on the same host as your bb server can read or update Pilot Docs directly, and you can edit them inline in the **Docs** tab or jump straight into BB Docs via **Open in Docs**. Because `bb-pilot` reads them dynamically on session start and resume, changes take effect without reloading the plugin. *(Note: Pilot Docs are stored on the bb server machine's local filesystem; remote/multi-machine execution hosts cannot read those local paths directly.)*
 
 ---
 
@@ -148,7 +154,7 @@ Configure global defaults in **Settings → Plugins → Pilot** (or via `bb plug
 | Setting | Default | Description |
 |---|---|---|
 | `driveRoot` | `~/Pilots` | Folder outside git storing `_global/` and per-Pilot Markdown docs. |
-| `docsVaultName` | `pilots` | BB Docs vault ID pointing at your Pilot Docs directory (used for **Open in Docs**). |
+| `docsVaultName` | `pilots` | Default vault name created when connecting your Pilot Docs directory to BB Docs. |
 | `sectionName` | `Pilots` | Native bb sidebar section name above `Threads` (blank disables). |
 | `autoPin` | `false` | Auto-pin newly created/promoted Pilots (off by default when using a section). |
 | `defaultProvider` | `""` | Optional default provider ID (blank uses bb's project default). |

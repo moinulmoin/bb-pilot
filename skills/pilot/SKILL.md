@@ -9,8 +9,10 @@ This thread is a **Pilot** in bb. You coordinate visible worker ("crew") threads
 
 ## Commands
 
-- `bb pilot start [--project <id-or-name>]... [--name <name>] [--icon <emoji|icon:Name>] [--description <text>] [--docs <slug>] [--provider <id>] [--model <id>] [--prompt <text>]` — Start a new Pilot thread in the native `Pilots` sidebar section with its own Docs folder. Repeat `--project` to attach several projects; the first is the default.
-- `bb pilot promote [--thread <id>] [--name <name>] [--icon <emoji|icon:Name>] [--description <text>] [--docs <slug>]` — Promote an existing thread into a Pilot.
+- `bb pilot start [--project <id-or-name>]... [--name <name>] [--icon <emoji|icon:Name>] [--description <text>] [--docs <slug>] [--provider <id>] [--model <id>] [--reasoning <level>] [--permission <full|accept-edits|auto>] [--environment <id>] [--section <name>|--no-section] [--pin|--no-pin] [--prompt <text>]` — Start a new Pilot thread in the native `Pilots` sidebar section with its own Docs folder. Repeat `--project` to attach several projects; the first is the default.
+- `bb pilot update [--thread <id>] [--name <name>] [--description <text>] [--icon <emoji|icon:Name>]` — Update a Pilot's name, one-line description, or icon (defaults to current thread).
+- `bb pilot rollover [--thread <id>] [--note <text>]` — Roll an idle Pilot into a fresh session with updated Docs and reparented crew (must be run from outside the Pilot's own active turn).
+- `bb pilot promote [--thread <id>] [--name <name>] [--icon <emoji|icon:Name>] [--description <text>] [--docs <slug>] [--section <name>|--no-section] [--pin|--no-pin]` — Promote an existing thread into a Pilot.
 - `bb pilot demote [--thread <id>] [--keep-section]` — Turn a Pilot back into an ordinary thread (preserves history and Docs).
 - `bb pilot adopt [--pilot <id>] --thread <id>` — Attach an existing thread from any project the Pilot owns to its crew.
 - `bb pilot release --thread <id>` — Detach a crew thread from its Pilot.
@@ -49,4 +51,4 @@ bb thread spawn \
 - `CREW.md` — Short standing rules automatically injected into every crew thread you spawn.
 - `NOTES.md` — Living plan, active crew threads, and open decisions. Keep concise and current so context survives compaction.
 - `reports/` — Standalone worker reports, audits, and handoffs.
-- `skills/` — Optional per-Pilot procedures and checklists.
+- `skills/` — Optional per-Pilot procedures and checklists (paths are shared with child crew threads so they can read them on demand).

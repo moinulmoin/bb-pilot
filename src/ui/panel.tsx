@@ -906,21 +906,32 @@ function DocsTab({
   const [selected, setSelected] = useState<InstructionSelection>({ kind: "doc", file: "PILOT.md" });
   const [data, setData] = useState<{
     files: Record<DocsFileName, string>;
+    fileHashes: Record<DocsFileName, string>;
     reports: string[];
     skills: string[];
     skillEntries: Array<{ name: string; storage: "dir" | "flat"; relPath: string }>;
     docsVault: DocsVaultStatus;
   } | null>(null);
-  const [docDrafts, setDocDrafts] = useState<Partial<Record<DocsFileName, string>>>({});
+  const [docDrafts, setDocDrafts] = useState<
+    Partial<Record<DocsFileName, { text: string; baseHash: string | undefined }>>
+  >({});
   const [skillContents, setSkillContents] = useState<Record<string, string>>({});
-  const [skillDrafts, setSkillDrafts] = useState<Record<string, string>>({});
+  const [skillHashes, setSkillHashes] = useState<Record<string, string>>({});
+  const [skillDrafts, setSkillDrafts] = useState<
+    Record<string, { text: string; baseHash: string | undefined }>
+  >({});
   const [loadingSkill, setLoadingSkill] = useState(false);
   const [creatingSkill, setCreatingSkill] = useState(false);
   const [newSkillName, setNewSkillName] = useState("");
+  const [confirmDeleteSkill, setConfirmDeleteSkill] = useState(false);
+  const [conflict, setConflict] = useState<{ key: string; message: string } | null>(null);
   const [editingNotes, setEditingNotes] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [connectingVault, setConnectingVault] = useState(false);
+
+  const selectedKey =
+    selected.kind === "doc" ? `doc:${selected.file}` : `skill:${selected.name}`;
 
   const load = useCallback(
     async (reloadSkillName?: string) => {
@@ -929,15 +940,41 @@ function DocsTab({
         const validSkills = new Set(res.skills);
         setData({
           files: res.files,
+          fileHashes: res.fileHashes,
           reports: res.reports,
           skills: res.skills,
           skillEntries: res.skillEntries,
           docsVault: res.docsVault,
         });
+        // Drop any draft whose content already matches what's on disk after reload.
+        setDocDrafts((prev) => {
+          const next: Partial<Record<DocsFileName, { text: string; baseHash: string | undefined }>> =
+            {};
+          for (const [k, draft] of Object.entries(prev) as Array<
+            [DocsFileName, { text: string; baseHash: string | undefined }]
+          >) {
+            if (draft && draft.text !== res.files[k]) next[k] = draft;
+          }
+          return next;
+        });
         setSkillContents((prev) => {
           const next: Record<string, string> = {};
           for (const [k, v] of Object.entries(prev)) {
             if (validSkills.has(k)) next[k] = v;
+          }
+          return next;
+        });
+        setSkillHashes((prev) => {
+          const next: Record<string, string> = {};
+          for (const [k, v] of Object.entries(prev)) {
+            if (validSkills.has(k)) next[k] = v;
+          }
+          return next;
+        });
+        setSkillDrafts((prev) => {
+          const next: Record<string, { text: string; baseHash: string | undefined }> = {};
+          for (const [k, draft] of Object.entries(prev)) {
+            if (validSkills.has(k)) next[k] = draft;
           }
           return next;
         });
@@ -947,6 +984,14 @@ function DocsTab({
             name: reloadSkillName,
           });
           setSkillContents((prev) => ({ ...prev, [refreshed.name]: refreshed.content }));
+          setSkillHashes((prev) => ({ ...prev, [refreshed.name]: refreshed.hash }));
+          setSkillDrafts((prev) => {
+            if (prev[refreshed.name]?.text === refreshed.content) {
+              const { [refreshed.name]: _matched, ...rest } = prev;
+              return rest;
+            }
+            return prev;
+          });
         }
         setError(null);
       } catch (err) {
@@ -963,11 +1008,13 @@ function DocsTab({
   const openSkill = useCallback(
     async (name: string, force = false) => {
       setSelected({ kind: "skill", name });
+      setConfirmDeleteSkill(false);
       if (!force && skillContents[name] !== undefined) return;
       setLoadingSkill(true);
       try {
         const res = await rpc.call("getSkillFile", { threadId: pilot.threadId, name });
         setSkillContents((prev) => ({ ...prev, [res.name]: res.content }));
+        setSkillHashes((prev) => ({ ...prev, [res.name]: res.hash }));
       } catch (err) {
         toast.error(errorMessage(err, `Could not read skill ${name}.`));
       } finally {
@@ -978,17 +1025,18 @@ function DocsTab({
   );
 
   const isDocDirty = (name: DocsFileName) =>
-    data !== null && docDrafts[name] !== undefined && docDrafts[name] !== data.files[name];
+    data !== null && docDrafts[name] !== undefined && docDrafts[name]!.text !== data.files[name];
   const isSkillDirty = (name: string) =>
-    skillDrafts[name] !== undefined && skillDrafts[name] !== (skillContents[name] ?? "");
+    skillDrafts[name] !== undefined && skillDrafts[name]!.text !== (skillContents[name] ?? "");
 
   const dirty =
     selected.kind === "doc" ? isDocDirty(selected.file) : isSkillDirty(selected.name);
   const content =
     selected.kind === "doc"
-      ? (docDrafts[selected.file] ?? data?.files[selected.file] ?? "")
-      : (skillDrafts[selected.name] ?? skillContents[selected.name] ?? "");
+      ? (docDrafts[selected.file]?.text ?? data?.files[selected.file] ?? "")
+      : (skillDrafts[selected.name]?.text ?? skillContents[selected.name] ?? "");
   const isReadOnlyNotes = selected.kind === "doc" && selected.file === "NOTES.md" && !editingNotes;
+  const activeConflictMessage = conflict?.key === selectedKey ? conflict.message : null;
 
   const vault = data?.docsVault ?? initialVault;
   const selectedSkillEntry =
@@ -1018,32 +1066,58 @@ function DocsTab({
     }
   };
 
-  const save = async () => {
+  const save = async (forceOverwrite = false) => {
+    const target = selected;
+    const targetKey = selectedKey;
+    const targetContent = content;
     setSaving(true);
     try {
-      if (selected.kind === "doc") {
-        await rpc.call("saveDocsFile", {
+      if (target.kind === "doc") {
+        const baseHash = docDrafts[target.file]?.baseHash ?? data?.fileHashes[target.file];
+        const res = await rpc.call("saveDocsFile", {
           threadId: pilot.threadId,
-          file: selected.file,
-          content,
+          file: target.file,
+          content: targetContent,
+          ...(forceOverwrite ? {} : { expectedHash: baseHash }),
         });
         setData(
-          (prev) => prev && { ...prev, files: { ...prev.files, [selected.file]: content } },
+          (prev) =>
+            prev && {
+              ...prev,
+              files: { ...prev.files, [target.file]: targetContent },
+              fileHashes: { ...prev.fileHashes, [target.file]: res.hash },
+            },
         );
-        clearCurrentDraft();
-        toast.success(`Saved ${selected.file}`);
+        setConflict((prev) => (prev?.key === targetKey ? null : prev));
+        setDocDrafts((prev) => {
+          const { [target.file]: _discarded, ...rest } = prev;
+          return rest;
+        });
+        toast.success(`Saved ${target.file}`);
       } else {
+        const baseHash = skillDrafts[target.name]?.baseHash ?? skillHashes[target.name];
         const res = await rpc.call("saveSkillFile", {
           threadId: pilot.threadId,
-          name: selected.name,
-          content,
+          name: target.name,
+          content: targetContent,
+          ...(forceOverwrite ? {} : { expectedHash: baseHash }),
         });
-        setSkillContents((prev) => ({ ...prev, [res.name]: content }));
-        clearCurrentDraft();
+        setSkillContents((prev) => ({ ...prev, [res.name]: targetContent }));
+        setSkillHashes((prev) => ({ ...prev, [res.name]: res.hash }));
+        setConflict((prev) => (prev?.key === targetKey ? null : prev));
+        setSkillDrafts((prev) => {
+          const { [target.name]: _discarded, ...rest } = prev;
+          return rest;
+        });
         toast.success(`Saved skill ${res.name}`);
       }
     } catch (err) {
-      toast.error(errorMessage(err, "Could not save changes."));
+      const msg = errorMessage(err, "Could not save changes.");
+      if (msg.includes("changed on disk")) {
+        setConflict({ key: targetKey, message: msg });
+      } else {
+        toast.error(msg);
+      }
     } finally {
       setSaving(false);
     }
@@ -1062,6 +1136,7 @@ function DocsTab({
         content: starter,
       });
       setSkillContents((prev) => ({ ...prev, [res.name]: starter }));
+      setSkillHashes((prev) => ({ ...prev, [res.name]: res.hash }));
       setSkillDrafts((prev) => {
         const { [res.name]: _discarded, ...rest } = prev;
         return rest;
@@ -1080,6 +1155,8 @@ function DocsTab({
       );
       setNewSkillName("");
       setCreatingSkill(false);
+      setConfirmDeleteSkill(false);
+      setConflict(null);
       setSelected({ kind: "skill", name: res.name });
       toast.success(`Created skill ${res.name}`);
     } catch (err) {
@@ -1097,6 +1174,10 @@ function DocsTab({
         const { [name]: _removed, ...rest } = prev;
         return rest;
       });
+      setSkillHashes((prev) => {
+        const { [name]: _removed, ...rest } = prev;
+        return rest;
+      });
       setSkillDrafts((prev) => {
         const { [name]: _removed, ...rest } = prev;
         return rest;
@@ -1110,6 +1191,8 @@ function DocsTab({
             }
           : prev,
       );
+      setConfirmDeleteSkill(false);
+      setConflict((prev) => (prev?.key === `skill:${name}` ? null : prev));
       setSelected({ kind: "doc", file: "PILOT.md" });
       toast.success(`Deleted skill ${name}`);
     } catch (err) {
@@ -1167,6 +1250,7 @@ function DocsTab({
                   aria-pressed={active}
                   onClick={() => {
                     setSelected({ kind: "doc", file: name });
+                    setConfirmDeleteSkill(false);
                     if (name === "NOTES.md" && !isDocDirty("NOTES.md")) {
                       void load();
                     }
@@ -1340,18 +1424,66 @@ function DocsTab({
                 </>
               )}
 
-              {selected.kind === "skill" && (
+              {selected.kind === "skill" &&
+                (confirmDeleteSkill ? (
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      disabled={saving}
+                      onClick={() => void removeSkill(selected.name)}
+                      className="h-8 rounded-md bg-destructive px-2.5 text-xs font-medium text-destructive-foreground hover:bg-destructive/90 disabled:opacity-50"
+                    >
+                      Confirm delete
+                    </button>
+                    <button
+                      type="button"
+                      disabled={saving}
+                      onClick={() => setConfirmDeleteSkill(false)}
+                      className={GHOST_BUTTON}
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={saving}
+                    onClick={() => setConfirmDeleteSkill(true)}
+                    className={GHOST_BUTTON}
+                  >
+                    Delete
+                  </button>
+                ))}
+            </div>
+          </div>
+
+          {activeConflictMessage && (
+            <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-destructive/40 bg-destructive/5 px-3 py-2 text-xs">
+              <span className="text-foreground">{activeConflictMessage}</span>
+              <div className="flex items-center gap-1.5">
                 <button
                   type="button"
                   disabled={saving}
-                  onClick={() => void removeSkill(selected.name)}
-                  className={GHOST_BUTTON}
+                  onClick={() => {
+                    clearCurrentDraft();
+                    setConflict(null);
+                    void load(selected.kind === "skill" ? selected.name : undefined);
+                  }}
+                  className={SECONDARY_BUTTON}
                 >
-                  Delete
+                  Reload latest
                 </button>
-              )}
+                <button
+                  type="button"
+                  disabled={saving}
+                  onClick={() => void save(true)}
+                  className="h-8 rounded-md bg-destructive px-2.5 text-xs font-medium text-destructive-foreground hover:bg-destructive/90 disabled:opacity-50"
+                >
+                  Overwrite
+                </button>
+              </div>
             </div>
-          </div>
+          )}
 
           {error && <p className="mt-2 text-sm text-destructive">{error}</p>}
 
@@ -1368,9 +1500,23 @@ function DocsTab({
               onChange={(e) => {
                 const next = e.target.value;
                 if (selected.kind === "doc") {
-                  setDocDrafts((prev) => ({ ...prev, [selected.file]: next }));
+                  setDocDrafts((prev) => {
+                    const baseHash = prev[selected.file]?.baseHash ?? data?.fileHashes[selected.file];
+                    if (data && next === data.files[selected.file] && baseHash === data.fileHashes[selected.file]) {
+                      const { [selected.file]: _clean, ...rest } = prev;
+                      return rest;
+                    }
+                    return { ...prev, [selected.file]: { text: next, baseHash } };
+                  });
                 } else {
-                  setSkillDrafts((prev) => ({ ...prev, [selected.name]: next }));
+                  setSkillDrafts((prev) => {
+                    const baseHash = prev[selected.name]?.baseHash ?? skillHashes[selected.name];
+                    if (next === (skillContents[selected.name] ?? "") && baseHash === skillHashes[selected.name]) {
+                      const { [selected.name]: _clean, ...rest } = prev;
+                      return rest;
+                    }
+                    return { ...prev, [selected.name]: { text: next, baseHash } };
+                  });
                 }
               }}
               disabled={saving}

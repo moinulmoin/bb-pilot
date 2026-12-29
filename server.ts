@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync } from "node:fs";
 import { readdir, realpath, stat } from "node:fs/promises";
 import { homedir } from "node:os";
-import { basename, join } from "node:path";
+import { basename, isAbsolute, join } from "node:path";
 import { promisify } from "node:util";
 import {
   PluginCliError,
@@ -21,12 +21,14 @@ import {
   deleteSkillFile,
   ensureDocsScaffold,
   expandHome,
+  hashDocContent,
   isValidDocsName,
   listDocsArtifacts,
   readDocsFile,
   readSkillFile,
   resolveDocsPaths,
   sanitizeDocsName,
+  trySanitizeDocsName,
   writeDocsFile,
   writeSkillFile,
   type CrewDigestRow,
@@ -591,6 +593,11 @@ export const rpcContract = defineRpcContract({
         "CREW.md": z.string(),
         "NOTES.md": z.string(),
       }),
+      fileHashes: z.object({
+        "PILOT.md": z.string(),
+        "CREW.md": z.string(),
+        "NOTES.md": z.string(),
+      }),
       reports: z.array(z.string()),
       skills: z.array(z.string()),
       skillEntries: z.array(
@@ -608,11 +615,13 @@ export const rpcContract = defineRpcContract({
         threadId: z.string().min(1),
         file: editableFileSchema,
         content: z.string(),
+        expectedHash: z.string().optional(),
       })
       .strict(),
     output: z.object({
       file: editableFileSchema,
       savedPath: z.string(),
+      hash: z.string(),
     }),
   },
   connectDocsVault: {
@@ -698,6 +707,7 @@ export const rpcContract = defineRpcContract({
       name: z.string(),
       relPath: z.string(),
       content: z.string(),
+      hash: z.string(),
     }),
   },
   createSkillFile: {
@@ -712,6 +722,7 @@ export const rpcContract = defineRpcContract({
       name: z.string(),
       relPath: z.string(),
       savedPath: z.string(),
+      hash: z.string(),
     }),
   },
   saveSkillFile: {
@@ -720,12 +731,14 @@ export const rpcContract = defineRpcContract({
         threadId: z.string().min(1),
         name: z.string().min(1).max(64),
         content: z.string(),
+        expectedHash: z.string().optional(),
       })
       .strict(),
     output: z.object({
       name: z.string(),
       relPath: z.string(),
       savedPath: z.string(),
+      hash: z.string(),
     }),
   },
   deleteSkillFile: {
@@ -753,8 +766,9 @@ export default async function plugin(bb: BbPluginApi) {
     },
     docsVaultName: {
       type: "string",
-      label: "BB Docs vault ID",
-      description: "BB Docs vault pointing at your Pilot Docs directory (used for Open in Docs links).",
+      label: "BB Docs vault name",
+      description:
+        "Default vault name created when connecting your Pilot Docs directory to BB Docs.",
       default: "pilots",
     },
     sectionName: {
@@ -862,28 +876,22 @@ export default async function plugin(bb: BbPluginApi) {
       return cachedDocsVault.value;
     }
     const docsRoot = expandHome(currentSettings.driveRoot);
-    const wantedId = currentSettings.docsVaultName.trim().toLowerCase();
     const { available, vaults } = await listBbDocsVaults();
     let rootMatched: RawDocsVault | undefined;
-    let matched: RawDocsVault | undefined;
     if (available && vaults.length > 0) {
       const targetRoot = await canonicalPath(docsRoot);
       for (const vault of vaults) {
         if ((await canonicalPath(vault.rootPath)) === targetRoot) {
           rootMatched = vault;
-          matched = vault;
           break;
         }
-      }
-      if (!matched && wantedId) {
-        matched = vaults.find((v) => v.id.toLowerCase() === wantedId);
       }
     }
     const value: DocsVaultStatus = {
       available,
-      connected: Boolean(matched),
-      vaultId: matched?.id ?? null,
-      vaultName: matched?.name ?? null,
+      connected: Boolean(rootMatched),
+      vaultId: rootMatched?.id ?? null,
+      vaultName: rootMatched?.name ?? null,
       docsRoot,
     };
     cachedDocsVault = {
@@ -900,10 +908,16 @@ export default async function plugin(bb: BbPluginApi) {
     const existing = await resolveDocsVaultStatus(true);
     if (existing.connected) return existing;
 
+    const { vaults } = await listBbDocsVaults();
+    const takenNames = new Set(vaults.flatMap((v) => [v.id.toLowerCase(), v.name.toLowerCase()]));
     const rawName = currentSettings.docsVaultName.trim();
-    const vaultLabel = rawName
+    const baseLabel = rawName
       ? rawName.charAt(0).toUpperCase() + rawName.slice(1)
       : "Pilots";
+    let vaultLabel = baseLabel;
+    for (let suffix = 2; takenNames.has(vaultLabel.toLowerCase()); suffix += 1) {
+      vaultLabel = `${baseLabel} ${suffix}`;
+    }
     const hostId = await resolveLocalHostId().catch(() => null);
     const args = ["docs", "vault-add", vaultLabel, docsRoot, ...(hostId ? [hostId] : []), "--json"];
     try {
@@ -923,9 +937,10 @@ export default async function plugin(bb: BbPluginApi) {
   const crewDigestCache = new Map<string, CrewDigestRow[]>();
   // Pre-seeded digest keyed by docs slug during rollover so the brand-new session gets live crew immediately.
   const pendingRolloverDigestByDocs = new Map<string, CrewDigestRow[]>();
-  // Concurrency guards for draft start/delete and Pilot rollover.
+  // Concurrency guards for draft start/delete, Pilot rollover, and Docs slug reservation.
   const draftsInFlight = new Set<string>();
   const rolloversInFlight = new Set<string>();
+  const reservedDocsSlugs = new Set<string>();
   // Tracks Pilot/crew thread IDs that currently have a pending interaction so resolution clears Needs You live.
   const pendingInteractionThreads = new Set<string>();
 
@@ -1083,11 +1098,12 @@ export default async function plugin(bb: BbPluginApi) {
   async function listHostDirectoryCore(query: string) {
     const typed = query.trim();
     const expanded = typed === "~" ? homedir() : typed;
-    const split = expanded.lastIndexOf("/") + 1;
+    const split = Math.max(expanded.lastIndexOf("/"), expanded.lastIndexOf("\\")) + 1;
     const prefix = expanded.slice(split);
     const none = { baseDir: "", exactDirPath: null, exactProjectId: null, folders: [] };
     // "~name" is another user's home, which is not supported.
-    if (!expanded.startsWith("/") && !expanded.startsWith("~/")) return none;
+    const isHomeRelative = expanded.startsWith("~/") || expanded.startsWith("~\\");
+    if (!isAbsolute(expanded) && !isHomeRelative) return none;
     const baseDir = normalizeFolderPath(expandHome(expanded.slice(0, split)));
 
     const hostId = await resolveLocalHostId();
@@ -1125,9 +1141,10 @@ export default async function plugin(bb: BbPluginApi) {
 
     const { directory } = listing;
     let exact: { path: string; projectId: string | null } | undefined;
+    const isDiskRoot = directory === "/" || /^[A-Za-z]:[/\\]?$/u.test(directory);
     if (prefix) {
       exact = folders.find((f) => f.name === prefix);
-    } else if (directory !== "/") {
+    } else if (!isDiskRoot) {
       // The disk root is never offered, so that "/" and Enter cannot turn it into a project.
       const projectId = projectIds.get(directory) ?? projectIds.get(baseDir) ?? null;
       exact = { path: directory, projectId };
@@ -1143,7 +1160,8 @@ export default async function plugin(bb: BbPluginApi) {
   /** Returns the bb project for a folder on this machine, creating it when there is none. */
   async function ensureProjectFromPathCore(rawPath: string, rawName?: string) {
     const typed = rawPath.trim();
-    if (!typed.startsWith("/") && typed !== "~" && !typed.startsWith("~/")) {
+    const isHomePath = typed === "~" || typed.startsWith("~/") || typed.startsWith("~\\");
+    if (!isAbsolute(typed) && !isHomePath) {
       throw new Error(`Enter a full folder path, such as ~/${typed}`);
     }
     const path = normalizeFolderPath(expandHome(typed));
@@ -1191,8 +1209,71 @@ export default async function plugin(bb: BbPluginApi) {
     });
   }
 
+  async function warmCrewDigestForPilot(pilotThreadId: string): Promise<void> {
+    try {
+      const crew = await listAllCrewThreads(pilotThreadId);
+      const attentionLabels = await resolveAttentionLabels(crew);
+      crewDigestCache.set(
+        pilotThreadId,
+        crew.map((c) => {
+          const needsAttention = Boolean(c.hasPendingInteraction) || c.status === "error";
+          return {
+            id: c.id,
+            title: c.title || c.id,
+            status: c.status,
+            projectName: projectCache.get(c.projectId)?.name ?? c.projectId,
+            needsAttention,
+            attentionLabel: needsAttention ? (attentionLabels.get(c.id) ?? null) : null,
+          };
+        }),
+      );
+    } catch {
+      // Best-effort cache warm-up; ignore transient startup errors.
+    }
+  }
+
+  function warmAllCrewDigestsInBackground(): void {
+    if (pilotIndex.size === 0) return;
+    void (async () => {
+      try {
+        await refreshProjects();
+        const threads = await listActiveThreads();
+        const byParent = new Map<string, ThreadRow[]>();
+        for (const t of threads) {
+          if (t.parentThreadId && pilotIndex.has(t.parentThreadId)) {
+            const list = byParent.get(t.parentThreadId) ?? [];
+            list.push(t);
+            byParent.set(t.parentThreadId, list);
+          }
+        }
+        const allCrew = [...byParent.values()].flat();
+        const attentionLabels = await resolveAttentionLabels(allCrew);
+        for (const pilotId of pilotIndex.keys()) {
+          const crew = byParent.get(pilotId) ?? [];
+          crewDigestCache.set(
+            pilotId,
+            crew.map((c) => {
+              const needsAttention = Boolean(c.hasPendingInteraction) || c.status === "error";
+              return {
+                id: c.id,
+                title: c.title || c.id,
+                status: c.status,
+                projectName: projectCache.get(c.projectId)?.name ?? c.projectId,
+                needsAttention,
+                attentionLabel: needsAttention ? (attentionLabels.get(c.id) ?? null) : null,
+              };
+            }),
+          );
+        }
+      } catch {
+        // Best-effort startup warm-up.
+      }
+    })();
+  }
+
   await loadPilotIndex();
   refreshProjectsInBackground();
+  warmAllCrewDigestsInBackground();
   bb.log.info(`Pilot plugin loaded (${pilotIndex.size} tracked Pilot thread(s))`);
 
   // Keep Pilot index & UI live on thread lifecycle events
@@ -1203,7 +1284,14 @@ export default async function plugin(bb: BbPluginApi) {
     }
   };
 
-  bb.events.on("thread.active", ({ thread }) => notifyIfRelevant(thread, "active"));
+  bb.events.on("thread.active", ({ thread }) => {
+    if (pilotIndex.has(thread.id)) {
+      void warmCrewDigestForPilot(thread.id);
+    } else if (thread.parentThreadId && pilotIndex.has(thread.parentThreadId)) {
+      void warmCrewDigestForPilot(thread.parentThreadId);
+    }
+    notifyIfRelevant(thread, "active");
+  });
   bb.events.on("thread.idle", ({ thread }) => notifyIfRelevant(thread, "idle"));
   bb.events.on("thread.failed", ({ thread }) => notifyIfRelevant(thread, "failed"));
   bb.events.on("thread.archived", ({ thread }) => notifyIfRelevant(thread, "archived"));
@@ -1435,16 +1523,55 @@ export default async function plugin(bb: BbPluginApi) {
     };
   }
 
-  function deriveDocsSlug(projectName: string, pilotName: string, override?: string): string {
+  function collectUsedDocsSlugs(excludeThreadId?: string): Set<string> {
+    const used = new Set<string>(reservedDocsSlugs);
+    for (const [id, rec] of pilotIndex) {
+      if (id !== excludeThreadId) used.add(rec.docs);
+    }
+    for (const draft of draftIndex.values()) {
+      used.add(draft.docs);
+    }
+    return used;
+  }
+
+  function makeUniqueDocsSlug(base: string, excludeThreadId?: string): string {
+    const used = collectUsedDocsSlugs(excludeThreadId);
+    if (!used.has(base)) return base;
+    for (let n = 2; n < 10_000; n += 1) {
+      const suffix = `-${n}`;
+      const candidate = `${base.slice(0, 64 - suffix.length).replace(/-+$/u, "") || "pilot"}${suffix}`;
+      if (!used.has(candidate)) return candidate;
+    }
+    return `${base.slice(0, 55)}-${randomUUID().slice(0, 8)}`;
+  }
+
+  function deriveDocsSlug(
+    project: { id: string; name: string },
+    pilotName: string,
+    override?: string,
+    excludeThreadId?: string,
+  ): string {
     if (override?.trim()) return sanitizeDocsName(override);
+    const rawProjectSlug = trySanitizeDocsName(project.name);
+    const projectSlug = rawProjectSlug ?? trySanitizeDocsName(project.id) ?? "project";
     const cleanPilot = pilotName.trim();
-    if (!cleanPilot || cleanPilot.toLowerCase() === "pilot") {
-      return sanitizeDocsName(projectName);
+    const lowerPilot = cleanPilot.toLowerCase();
+    const lowerProject = project.name.trim().toLowerCase();
+
+    let base: string;
+    if (
+      !cleanPilot ||
+      lowerPilot === "pilot" ||
+      (lowerProject.length > 0 && lowerPilot === `${lowerProject} pilot`)
+    ) {
+      base = projectSlug;
+    } else if (rawProjectSlug && lowerProject.length > 0 && lowerPilot.includes(lowerProject)) {
+      base = trySanitizeDocsName(cleanPilot) ?? projectSlug;
+    } else {
+      const pilotSlug = trySanitizeDocsName(cleanPilot);
+      base = pilotSlug ? (trySanitizeDocsName(`${projectSlug}-${pilotSlug}`) ?? projectSlug) : projectSlug;
     }
-    if (cleanPilot.toLowerCase().includes(projectName.toLowerCase())) {
-      return sanitizeDocsName(cleanPilot);
-    }
-    return sanitizeDocsName(`${projectName}-${cleanPilot}`);
+    return makeUniqueDocsSlug(base, excludeThreadId);
   }
 
   async function createPilotCore(args: {
@@ -1490,8 +1617,11 @@ export default async function plugin(bb: BbPluginApi) {
     const name = args.name?.trim() || "Pilot";
     const icon = args.icon?.trim() || "";
     const description = args.description?.trim() || "";
-    const docsName = deriveDocsSlug(project.name, name, args.docs);
+    const docsName = deriveDocsSlug(project, name, args.docs);
+    const reservedSlug = !args.docs?.trim();
+    if (reservedSlug) reservedDocsSlugs.add(docsName);
 
+    try {
     const { paths, created } = ensureDocsScaffold(currentSettings.driveRoot, docsName, {
       projectName: project.name,
       pilotName: name === "Pilot" ? `${project.name} Pilot` : name,
@@ -1625,6 +1755,9 @@ export default async function plugin(bb: BbPluginApi) {
       docsDir: paths.docsDir,
       createdFiles: created,
     };
+    } finally {
+      if (reservedSlug) reservedDocsSlugs.delete(docsName);
+    }
   }
 
   async function promoteThreadCore(args: {
@@ -1649,7 +1782,7 @@ export default async function plugin(bb: BbPluginApi) {
       args.description !== undefined ? args.description.trim() : existing?.description ?? "";
     const docsName = args.docs?.trim()
       ? sanitizeDocsName(args.docs)
-      : existing?.docs ?? deriveDocsSlug(project.name, name);
+      : existing?.docs ?? deriveDocsSlug(project, name, undefined, args.threadId);
 
     const { paths, created } = ensureDocsScaffold(currentSettings.driveRoot, docsName, {
       projectName: project.name,
@@ -1691,6 +1824,7 @@ export default async function plugin(bb: BbPluginApi) {
     }
 
     await savePilotRecord(args.threadId, {
+      ...existing,
       docs: docsName,
       projectIds: owned.projectIds,
       defaultProjectId: owned.defaultProjectId,
@@ -1792,6 +1926,23 @@ export default async function plugin(bb: BbPluginApi) {
   }
 
   async function demotePilotCore(threadId: string, keepSection = false) {
+    let isPilot = pilotIndex.has(threadId);
+    if (!isPilot) {
+      try {
+        const meta = await bb.sdk.threads.getPluginMetadata({ threadId });
+        const rawMeta = meta.metadata;
+        if (rawMeta && typeof rawMeta === "object" && !Array.isArray(rawMeta) && rawMeta.role === "pilot") {
+          isPilot = true;
+        }
+      } catch {
+        // Thread does not exist or metadata cannot be read.
+      }
+    }
+    if (!isPilot) {
+      throw new PluginCliError(`Thread ${threadId} is not a Pilot.`, {
+        code: "pilot_not_found",
+      });
+    }
     const existed = await deletePilotRecord(threadId);
     try {
       await bb.sdk.threads.updatePluginMetadata({
@@ -1818,7 +1969,7 @@ export default async function plugin(bb: BbPluginApi) {
       }
     }
     bb.realtime.publish("pilots:changed", { reason: "demoted", threadId });
-    return { threadId, demoted: existed };
+    return { threadId, demoted: existed || isPilot };
   }
 
   async function adoptThreadCore(pilotThreadId: string, threadId: string) {
@@ -1888,6 +2039,12 @@ export default async function plugin(bb: BbPluginApi) {
   }
 
   async function releaseThreadCore(threadId: string) {
+    const thread = await bb.sdk.threads.get({ threadId });
+    if (!thread.parentThreadId || !pilotIndex.has(thread.parentThreadId)) {
+      throw new PluginCliError(`Thread ${threadId} is not attached to a Pilot.`, {
+        code: "not_pilot_crew",
+      });
+    }
     await bb.sdk.threads.update({
       threadId,
       parentThreadId: null,
@@ -2129,40 +2286,46 @@ export default async function plugin(bb: BbPluginApi) {
     const name = args.name?.trim() || `${project.name} Pilot`;
     const icon = args.icon?.trim() || "";
     const description = args.description?.trim() || "";
-    const docsName = deriveDocsSlug(project.name, name, args.docs);
+    const docsName = deriveDocsSlug(project, name, args.docs);
+    const reservedSlug = !args.docs?.trim();
+    if (reservedSlug) reservedDocsSlugs.add(docsName);
 
-    ensureDocsScaffold(currentSettings.driveRoot, docsName, {
-      projectName: project.name,
-      pilotName: name,
-      description,
-    });
+    try {
+      ensureDocsScaffold(currentSettings.driveRoot, docsName, {
+        projectName: project.name,
+        pilotName: name,
+        description,
+      });
 
-    const draftId = `draft_${randomUUID().replace(/-/gu, "").slice(0, 12)}`;
-    const rawPermission = args.permissionMode ?? currentSettings.defaultPermissionMode;
-    const permissionMode: "full" | "accept-edits" | "auto" =
-      rawPermission === "accept-edits" || rawPermission === "auto" ? rawPermission : "full";
+      const draftId = `draft_${randomUUID().replace(/-/gu, "").slice(0, 12)}`;
+      const rawPermission = args.permissionMode ?? currentSettings.defaultPermissionMode;
+      const permissionMode: "full" | "accept-edits" | "auto" =
+        rawPermission === "accept-edits" || rawPermission === "auto" ? rawPermission : "full";
 
-    const record: DraftPilotRecord = {
-      draftId,
-      docs: docsName,
-      ...owned,
-      name,
-      icon,
-      description,
-      providerId: args.providerId?.trim() || currentSettings.defaultProvider.trim(),
-      model: args.model?.trim() || currentSettings.defaultModel.trim(),
-      reasoningLevel: args.reasoningLevel?.trim() || currentSettings.defaultReasoningLevel.trim(),
-      permissionMode,
-      environment: args.environment?.trim() || currentSettings.defaultEnvironment.trim(),
-      sectionName: args.sectionName?.trim() || "",
-      noSection: Boolean(args.noSection),
-      pin: Boolean(args.pin),
-      noPin: Boolean(args.noPin),
-      createdAt: Date.now(),
-    };
-    await saveDraftRecord(draftId, record);
-    bb.realtime.publish("pilots:changed", { reason: "draft-created", draftId });
-    return toDraftPilotSummary(record);
+      const record: DraftPilotRecord = {
+        draftId,
+        docs: docsName,
+        ...owned,
+        name,
+        icon,
+        description,
+        providerId: args.providerId?.trim() || currentSettings.defaultProvider.trim(),
+        model: args.model?.trim() || currentSettings.defaultModel.trim(),
+        reasoningLevel: args.reasoningLevel?.trim() || currentSettings.defaultReasoningLevel.trim(),
+        permissionMode,
+        environment: args.environment?.trim() || currentSettings.defaultEnvironment.trim(),
+        sectionName: args.sectionName?.trim() || "",
+        noSection: Boolean(args.noSection),
+        pin: Boolean(args.pin),
+        noPin: Boolean(args.noPin),
+        createdAt: Date.now(),
+      };
+      await saveDraftRecord(draftId, record);
+      bb.realtime.publish("pilots:changed", { reason: "draft-created", draftId });
+      return toDraftPilotSummary(record);
+    } finally {
+      if (reservedSlug) reservedDocsSlugs.delete(docsName);
+    }
   }
 
   async function startDraftPilotCore(args: {
@@ -2360,6 +2523,18 @@ export default async function plugin(bb: BbPluginApi) {
         bb.sdk.threads.defaultExecutionOptions({ threadId: args.threadId }).catch(() => null),
       ]);
 
+      if (
+        oldThread.status === "active" ||
+        oldThread.status === "starting" ||
+        oldThread.status === "pending" ||
+        oldThread.status === "stopping"
+      ) {
+        throw new PluginCliError(
+          "Wait for this Pilot's current turn to finish before rolling over to a fresh session.",
+          { code: "pilot_busy" },
+        );
+      }
+
       const targetProjectId = existing.defaultProjectId ?? oldThread.projectId;
       const project = matchProject(allProjects, targetProjectId);
       const paths = resolveDocsPaths(currentSettings.driveRoot, existing.docs);
@@ -2457,9 +2632,15 @@ export default async function plugin(bb: BbPluginApi) {
         previousSessionIds,
       });
 
+      // Re-list crew right before moving so any child spawned after initial fetch is also transferred.
+      const latestCrew = await listAllCrewThreads(args.threadId).catch(() => crew);
+      const crewById = new Map<string, ThreadRow>();
+      for (const child of crew) crewById.set(child.id, child);
+      for (const child of latestCrew) crewById.set(child.id, child);
+
       let reparentedCrewCount = 0;
       const failedCrewIds: string[] = [];
-      for (const child of crew) {
+      for (const child of crewById.values()) {
         try {
           await bb.sdk.threads.update({
             threadId: child.id,
@@ -2778,27 +2959,37 @@ export default async function plugin(bb: BbPluginApi) {
         listDocsArtifacts(currentSettings.driveRoot, rec.docs),
         resolveDocsVaultStatus(),
       ]);
+      const pilotContent = readDocsFile(currentSettings.driveRoot, rec.docs, "PILOT.md");
+      const crewContent = readDocsFile(currentSettings.driveRoot, rec.docs, "CREW.md");
+      const notesContent = readDocsFile(currentSettings.driveRoot, rec.docs, "NOTES.md");
       return {
         docs: rec.docs,
         docsDir: paths.docsDir,
         docsVault,
         files: {
-          "PILOT.md": readDocsFile(currentSettings.driveRoot, rec.docs, "PILOT.md"),
-          "CREW.md": readDocsFile(currentSettings.driveRoot, rec.docs, "CREW.md"),
-          "NOTES.md": readDocsFile(currentSettings.driveRoot, rec.docs, "NOTES.md"),
+          "PILOT.md": pilotContent,
+          "CREW.md": crewContent,
+          "NOTES.md": notesContent,
+        },
+        fileHashes: {
+          "PILOT.md": hashDocContent(pilotContent),
+          "CREW.md": hashDocContent(crewContent),
+          "NOTES.md": hashDocContent(notesContent),
         },
         reports: artifacts.reports,
         skills: artifacts.skills,
         skillEntries: artifacts.skillEntries,
       };
     },
-    async saveDocsFile({ threadId, file, content }) {
+    async saveDocsFile({ threadId, file, content, expectedHash }) {
       const rec = pilotIndex.get(threadId);
       if (!rec) {
         throw new Error(`Pilot not found for thread ${threadId}`);
       }
-      const savedPath = writeDocsFile(currentSettings.driveRoot, rec.docs, file, content);
-      return { file, savedPath };
+      const { savedPath, hash } = writeDocsFile(currentSettings.driveRoot, rec.docs, file, content, {
+        expectedHash,
+      });
+      return { file, savedPath, hash };
     },
     async connectDocsVault() {
       return connectDocsVaultCore();
@@ -2839,10 +3030,10 @@ export default async function plugin(bb: BbPluginApi) {
       if (!rec) throw new Error(`Pilot not found for thread ${threadId}`);
       return createSkillFile(currentSettings.driveRoot, rec.docs, name, content);
     },
-    async saveSkillFile({ threadId, name, content }) {
+    async saveSkillFile({ threadId, name, content, expectedHash }) {
       const rec = pilotIndex.get(threadId);
       if (!rec) throw new Error(`Pilot not found for thread ${threadId}`);
-      return writeSkillFile(currentSettings.driveRoot, rec.docs, name, content);
+      return writeSkillFile(currentSettings.driveRoot, rec.docs, name, content, { expectedHash });
     },
     async deleteSkillFile({ threadId, name }) {
       const rec = pilotIndex.get(threadId);
@@ -3122,6 +3313,15 @@ export default async function plugin(bb: BbPluginApi) {
                 code: "thread_required",
                 hint: "Pass --thread <pilot-thread-id> or run from inside a Pilot thread.",
               });
+            }
+            if (ctx.threadId && ctx.threadId === threadId) {
+              throw new PluginCliError(
+                "Cannot roll over a Pilot from inside its own active turn.",
+                {
+                  code: "self_rollover_forbidden",
+                  hint: "Ask the user to click Fresh session in the Pilot header, or run `bb pilot rollover --thread <id>` from outside this thread.",
+                },
+              );
             }
             const payload = await rolloverPilotCore({
               threadId,

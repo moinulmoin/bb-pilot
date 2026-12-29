@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import {
   existsSync,
   mkdirSync,
@@ -23,24 +24,49 @@ const MAX_WRITE_BYTES = 256 * 1024;
 export function expandHome(inputPath: string): string {
   const trimmed = inputPath.trim();
   if (trimmed === "~") return homedir();
-  if (trimmed.startsWith("~/")) return join(homedir(), trimmed.slice(2));
+  if (trimmed.startsWith("~/") || trimmed.startsWith("~\\")) {
+    return join(homedir(), trimmed.slice(2));
+  }
   return resolve(trimmed);
 }
 
-export function sanitizeDocsName(raw: string): string {
+export function trySanitizeDocsName(raw: string): string | null {
   const slug = raw
     .trim()
     .toLowerCase()
     .replace(/[^a-z0-9._-]+/gu, "-")
     .replace(/^[^a-z0-9]+/u, "")
-    .replace(/-+$/u, "")
-    .slice(0, 64);
-  if (!slug || !DOCS_NAME_RE.test(slug)) {
+    .slice(0, 64)
+    .replace(/-+$/u, "");
+  if (!slug || !DOCS_NAME_RE.test(slug)) return null;
+  return slug;
+}
+
+export function sanitizeDocsName(raw: string): string {
+  const slug = trySanitizeDocsName(raw);
+  if (!slug) {
     throw new Error(
       `Invalid docs folder name ${JSON.stringify(raw)}: use letters, digits, '.', '_' or '-'.`,
     );
   }
   return slug;
+}
+
+export function hashDocContent(content: string): string {
+  return createHash("sha256").update(content, "utf8").digest("hex");
+}
+
+export class DocConflictError extends Error {
+  readonly code = "doc_conflict";
+  readonly currentHash: string;
+
+  constructor(label: string, currentHash: string) {
+    super(
+      `${label} changed on disk while you were editing (likely updated by the Pilot). Reload to see the latest version, or overwrite to keep your edits.`,
+    );
+    this.name = "DocConflictError";
+    this.currentHash = currentHash;
+  }
 }
 
 export function isValidDocsName(value: unknown): value is string {
@@ -166,15 +192,28 @@ export function writeDocsFile(
   docsName: string,
   file: DocsEditableFile,
   content: string,
-): string {
+  opts?: { expectedHash?: string },
+): { savedPath: string; hash: string } {
   if (Buffer.byteLength(content, "utf8") > MAX_WRITE_BYTES) {
     throw new Error(`File ${file} exceeds maximum size of ${MAX_WRITE_BYTES} bytes.`);
   }
   const paths = resolveDocsPaths(docsRoot, docsName);
   mkdirSync(paths.docsDir, { recursive: true });
   const filePath = resolveEditableFilePath(paths, file);
+  if (opts?.expectedHash !== undefined) {
+    let current = "";
+    try {
+      current = readFileSync(filePath, "utf8");
+    } catch {
+      current = "";
+    }
+    const currentHash = hashDocContent(current);
+    if (currentHash !== opts.expectedHash) {
+      throw new DocConflictError(file, currentHash);
+    }
+  }
   writeFileSync(filePath, content, "utf8");
-  return filePath;
+  return { savedPath: filePath, hash: hashDocContent(content) };
 }
 
 export interface SkillEntry {
@@ -270,20 +309,22 @@ export function readSkillFile(
   docsRoot: string,
   docsName: string,
   rawSkillName: string,
-): { name: string; relPath: string; content: string } {
+): { name: string; relPath: string; content: string; hash: string } {
   const slug = sanitizeDocsName(rawSkillName);
   const existing = resolveExistingSkill(docsRoot, docsName, slug);
   if (!existing) {
-    return { name: slug, relPath: `skills/${slug}/SKILL.md`, content: "" };
+    return { name: slug, relPath: `skills/${slug}/SKILL.md`, content: "", hash: hashDocContent("") };
   }
   try {
+    const content = readFileSync(existing.filePath, "utf8");
     return {
       name: existing.entry.name,
       relPath: existing.entry.relPath,
-      content: readFileSync(existing.filePath, "utf8"),
+      content,
+      hash: hashDocContent(content),
     };
   } catch {
-    return { name: existing.entry.name, relPath: existing.entry.relPath, content: "" };
+    return { name: existing.entry.name, relPath: existing.entry.relPath, content: "", hash: hashDocContent("") };
   }
 }
 
@@ -292,7 +333,7 @@ export function createSkillFile(
   docsName: string,
   rawSkillName: string,
   content: string,
-): { name: string; relPath: string; savedPath: string } {
+): { name: string; relPath: string; savedPath: string; hash: string } {
   if (Buffer.byteLength(content, "utf8") > MAX_WRITE_BYTES) {
     throw new Error(`Skill ${rawSkillName} exceeds maximum size of ${MAX_WRITE_BYTES} bytes.`);
   }
@@ -305,7 +346,7 @@ export function createSkillFile(
   mkdirSync(skillDir, { recursive: true });
   const savedPath = join(skillDir, "SKILL.md");
   writeFileSync(savedPath, content, { encoding: "utf8", flag: "wx" });
-  return { name: slug, relPath: `skills/${slug}/SKILL.md`, savedPath };
+  return { name: slug, relPath: `skills/${slug}/SKILL.md`, savedPath, hash: hashDocContent(content) };
 }
 
 export function writeSkillFile(
@@ -313,22 +354,42 @@ export function writeSkillFile(
   docsName: string,
   rawSkillName: string,
   content: string,
-): { name: string; relPath: string; savedPath: string } {
+  opts?: { expectedHash?: string },
+): { name: string; relPath: string; savedPath: string; hash: string } {
   if (Buffer.byteLength(content, "utf8") > MAX_WRITE_BYTES) {
     throw new Error(`Skill ${rawSkillName} exceeds maximum size of ${MAX_WRITE_BYTES} bytes.`);
   }
   const slug = sanitizeDocsName(rawSkillName);
   const existing = resolveExistingSkill(docsRoot, docsName, slug);
+  if (opts?.expectedHash !== undefined) {
+    let current = "";
+    if (existing) {
+      try {
+        current = readFileSync(existing.filePath, "utf8");
+      } catch {
+        current = "";
+      }
+    }
+    const currentHash = hashDocContent(current);
+    if (currentHash !== opts.expectedHash) {
+      throw new DocConflictError(`Skill "${slug}"`, currentHash);
+    }
+  }
   if (existing) {
     writeFileSync(existing.filePath, content, "utf8");
-    return { name: slug, relPath: existing.entry.relPath, savedPath: existing.filePath };
+    return {
+      name: slug,
+      relPath: existing.entry.relPath,
+      savedPath: existing.filePath,
+      hash: hashDocContent(content),
+    };
   }
   const paths = resolveDocsPaths(docsRoot, docsName);
   const skillDir = join(paths.skillsDir, slug);
   mkdirSync(skillDir, { recursive: true });
   const savedPath = join(skillDir, "SKILL.md");
   writeFileSync(savedPath, content, "utf8");
-  return { name: slug, relPath: `skills/${slug}/SKILL.md`, savedPath };
+  return { name: slug, relPath: `skills/${slug}/SKILL.md`, savedPath, hash: hashDocContent(content) };
 }
 
 export function deleteSkillFile(docsRoot: string, docsName: string, rawSkillName: string): boolean {
@@ -504,15 +565,27 @@ export function buildCrewInstructions(opts: {
 }): string | null {
   const paths = resolveDocsPaths(opts.docsRoot, opts.docsName);
   const rawCrew = readTrimmed(paths.crewRulesPath, MAX_TOTAL_CREW_CHARS);
-  if (!rawCrew) return null;
-  const meaningful = rawCrew.replace(/<!--[\s\S]*?-->/gu, "").trim();
-  if (!meaningful) return null;
+  const meaningful = rawCrew ? rawCrew.replace(/<!--[\s\S]*?-->/gu, "").trim() : "";
+  const skillEntries = listSkillEntries(opts.docsRoot, opts.docsName);
+  if (!meaningful && skillEntries.length === 0) return null;
 
   const label = opts.pilotName?.trim() || opts.docsName;
-  return [
+  const lines: string[] = [
     `# Crew Rules (from Pilot ${JSON.stringify(label)})`,
     `If asked to write a standalone report or handoff artifact outside git, save it under ${JSON.stringify(paths.reportsDir)}.`,
-    "",
-    meaningful,
-  ].join("\n");
+  ];
+
+  if (skillEntries.length > 0) {
+    lines.push(
+      "",
+      "## Shared Pilot Skills (read on demand when relevant)",
+      ...skillEntries.slice(0, 30).map((entry) => `- \`${entry.name}\`: ${join(paths.docsDir, entry.relPath)}`),
+    );
+  }
+
+  if (meaningful) {
+    lines.push("", meaningful);
+  }
+
+  return lines.join("\n");
 }

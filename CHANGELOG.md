@@ -2,6 +2,17 @@
 
 All notable changes to `bb-pilot` are documented in this file.
 
+## [0.6.1] - 2026-12-30
+
+### Fixed
+- **Prevented silent Docs folder collisions:** creating multiple Pilots on the same project now auto-suffixes unique Docs slugs (`-2`, `-3`, …) unless `--docs` is passed explicitly, and non-Latin project names fall back cleanly to project-ID slugs.
+- **Guarded `demote` and `release` against non-Pilot threads:** `bb pilot demote` now refuses ordinary threads instead of stripping their sidebar section, and `bb pilot release` refuses child threads whose parent isn't a tracked Pilot.
+- **Exact Docs vault root matching:** `Open in Docs` and `Connect BB Docs` now match only a BB Docs vault pointing at the configured `driveRoot` directory, choosing a non-colliding vault name when needed.
+- **Shared skills with crew + safe Delete confirmation:** child crew instructions now list `<docs>/skills/` procedures (even when `CREW.md` is empty), and deleting a skill in the Docs editor requires inline confirmation.
+- **Doc save conflict protection:** editing `PILOT.md`, `CREW.md`, `NOTES.md`, or skills in the UI now checks the on-disk content hash and surfaces a Reload / Overwrite prompt instead of silently clobbering concurrent Pilot writes.
+- **Rollover, promote, path, and startup cache hardening:** refused rolling over a Pilot while its turn is actively running (or from inside its own turn), re-listed crew right before archiving on rollover, preserved `previousSessionIds` on re-promote, warmed the live crew digest cache on startup and `thread.active`, and accepted Windows absolute paths alongside `/` and `~/`.
+- **Docs & screenshots refresh:** updated `README.md`, `PLUGIN_OVERVIEW.md`, `skills/pilot/SKILL.md`, and refreshed all three listing screenshots from v0.6.1.
+
 ## [0.6.0] - 2026-12-29
 
 ### Changed
@@ -45,8 +56,8 @@ All notable changes to `bb-pilot` are documented in this file.
 ## [0.3.3] - 2026-12-28
 
 ### Added
-- **Live filesystem path autocomplete in Projects picker:** typing a path starting with `/` or `~` (e.g. `/Volumes/1tb` or `~/dev`) browses real directories on disk; press `Tab` or click `›` to drill deeper, and press `Enter` or click a folder to register it as a bb project and attach it immediately.
-- **Native Finder folder picker (`Choose folder…`):** pinned at the bottom of the Projects popover in both New Pilot and Pilot Settings to pick any local folder via Finder and attach it right away.
+- **Live filesystem path autocomplete in Projects picker:** typing a path starting with `/` or `~` (e.g. `/opt/projects` or `~/dev`) browses real directories on disk; press `Tab` or click `›` to drill deeper, and press `Enter` or click a folder to register it as a bb project and attach it immediately.
+- **Native folder picker (`Choose folder…`):** pinned at the bottom of the Projects popover in both New Pilot and Pilot Settings to pick any local folder and attach it right away.
 
 ## [0.3.2] - 2026-12-28
 

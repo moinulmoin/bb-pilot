@@ -1351,7 +1351,8 @@ function ProjectMenu({
   const [addingPath, setAddingPath] = useState<string | null>(null);
 
   const trimmed = query.trim();
-  const isPath = trimmed.startsWith("/") || trimmed.startsWith("~");
+  const isPath =
+    trimmed.startsWith("/") || trimmed.startsWith("~") || /^[A-Za-z]:[/\\]/u.test(trimmed);
   const { listing, setListing } = useFolderListing(isPath ? trimmed : null);
   // Earlier rows stay visible while newer ones load, but cannot be chosen.
   const loading = isPath && listing?.query !== trimmed;
