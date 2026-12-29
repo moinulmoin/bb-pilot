@@ -350,8 +350,8 @@ function Onboarding({ state }: { state: PilotStatePayload }) {
       <div className="m-auto w-full max-w-md px-6 py-12">
         <h1 className="text-xl font-semibold tracking-tight">Put a Pilot in charge</h1>
         <p className="mt-2 text-sm leading-relaxed text-muted-foreground">
-          Give a Pilot a mandate and one or more projects. It delegates work to crew threads across
-          any agent, watches them finish, and keeps momentum across sessions.
+          Give a Pilot one or more projects and a description of what it owns. It delegates work to
+          crew threads across any agent, watches them finish, and keeps momentum across sessions.
         </p>
         <p className="mt-3 text-sm leading-relaxed text-muted-foreground">
           Its rules, plan, and reports live as plain Markdown in{" "}
@@ -435,7 +435,7 @@ function PilotDetail({
                       onClick={() => openPilotPage(navigate, pilot.threadId, "settings")}
                       className="mt-1 rounded text-left text-sm text-muted-foreground underline-offset-4 hover:text-foreground hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                     >
-                      Add a mandate
+                      Add a description
                     </button>
                   )}
                 </div>
@@ -1684,7 +1684,7 @@ function SettingsTab({
           )}
         </div>
 
-        <Field label="Mandate">
+        <Field label="Description">
           <textarea
             value={description}
             onChange={(e) => setDescription(e.target.value)}

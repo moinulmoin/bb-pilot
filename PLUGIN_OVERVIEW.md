@@ -1,4 +1,4 @@
-Always-on project leads for bb. Give a Pilot a mandate and one or more projects — it delegates work to crew threads across any agent, lets you watch and steer crew live in side-panel tabs, and keeps its Markdown docs outside git.
+Always-on project leads for bb. Give a Pilot one or more projects and a description of what it owns — it delegates work to crew threads across any agent, lets you watch and steer crew live in side-panel tabs, and keeps its Markdown docs outside git.
 
 ## What you get
 

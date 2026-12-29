@@ -6,7 +6,7 @@
 
 **Always-on project leads for [bb](https://getbb.app).**
 
-Give a **Pilot** a mandate and one or more projects. It sits in its own native **`Pilots`** sidebar section above **`Threads`**, delegates work to crew threads across any agent you already use in bb (Claude Code, Codex, Antigravity, Devin, omp, Pi, or any ACP agent), lets you watch and steer crew threads live in side-panel tabs, and keeps its rules, plans, and reports as plain Markdown **Pilot Docs** outside git.
+Give a **Pilot** one or more projects and a description of what it owns. It sits in its own native **`Pilots`** sidebar section above **`Threads`**, delegates work to crew threads across any agent you already use in bb (Claude Code, Codex, Antigravity, Devin, omp, Pi, or any ACP agent), lets you watch and steer crew threads live in side-panel tabs, and keeps its rules, plans, and reports as plain Markdown **Pilot Docs** outside git.
 
 Built natively on bb's Plugin SDK — composing directly with bb's thread trees, `bb docs`, `bb tasks`, `bb memory`, and `bb thread section`.
 
@@ -30,7 +30,7 @@ Single coding threads work great for one bug or one PR, but real projects outgro
 - Putting orchestration prompts or working notes inside git pollutes commits and leaks orchestrator instructions into every worker agent.
 
 **With `bb-pilot`:**
-- **One (or more) Pilots per project** — each with its own name (defaults to `Pilot`), optional icon (built-in icon, emoji, or uploaded PNG/JPEG/WebP/SVG), and mandate.
+- **One (or more) Pilots per project** — each with its own name (defaults to `Pilot`), optional icon (built-in icon, emoji, or uploaded PNG/JPEG/WebP/SVG), and description.
 - **Multi-project ownership + folder picker** — attach any number of bb projects, autocomplete local paths (`/` or `~`), or pick any folder with the native folder picker, choose a default project, and adopt threads across all attached projects.
 - **Dedicated `Pilots` sidebar section** — uses bb's native thread sections (`bb.sdk.threadSections`), sitting cleanly above `Threads` with crew threads nested right underneath.
 - **Live side-panel crew tabs** — click any crew thread from a Pilot thread header, the side-panel **Crew** tab, or the **Pilots** page to watch and steer it live in BB's right side panel. Open crew tabs show live titles and running/error status right in BB's tab strip.
@@ -96,7 +96,7 @@ bb docs vault-add Pilots ~/Pilots
 1. Open **Pilots** from bb's navigation rail and click **New Pilot** (or run **New Pilot** from the Command Palette).
 2. Attach one or more bb projects (or type a local path / click **Choose folder…** to add one on the spot).
 3. Choose a **Name**, optional **Icon**, and **Agent / Model / Permissions**, then click **Create Pilot** — this opens a quiet Draft Pilot Room without spending a turn until you send your first message.
-4. Send your first message (your goal, mandate, or task): the Pilot starts, keeps `NOTES.md` updated, and spawns crew threads across your preferred models. Click any crew pill in the header or the **Crew** tab to watch and steer it live in the side panel.
+4. Send your first message (what the Pilot owns or your first task): the Pilot starts, keeps `NOTES.md` updated, and spawns crew threads across your preferred models. Click any crew pill in the header or the **Crew** tab to watch and steer it live in the side panel.
 
 ### From the CLI
 
@@ -171,7 +171,7 @@ Configure global defaults in **Settings → Plugins → Pilot** (or via `bb plug
 | `defaultPermissionMode` | `full` | Default permission mode (`full`, `accept-edits`, `auto`). |
 | `defaultEnvironment` | `project-checkout` | Default environment provider (`project-checkout` avoids extra worktrees). |
 
-Per-Pilot identity (**name**, **icon**, **mandate**, **owned projects**) lives on each Pilot individually — never hardcoded globally.
+Per-Pilot identity (**name**, **icon**, **description**, **owned projects**) lives on each Pilot individually — never hardcoded globally.
 
 ---
 

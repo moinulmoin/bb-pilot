@@ -368,12 +368,12 @@ export function PromoteThreadForm({
         )}
         <div className="space-y-2 border-t border-border/60 pt-3">
           <textarea
-            aria-label="Mandate"
+            aria-label="Description"
             value={description}
             onChange={(e) => setDescription(e.target.value)}
             rows={2}
             maxLength={600}
-            placeholder="Mandate (optional) — what should this Pilot own?"
+            placeholder="Description (optional) — what should this Pilot own?"
             className={SOFT_FIELD}
           />
           <input

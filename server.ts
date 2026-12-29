@@ -1645,7 +1645,7 @@ export default async function plugin(bb: BbPluginApi) {
       owned.projectIds.length > 1
         ? `New Pilot session started as "${title}" covering ${owned.projectIds.length} projects (default: ${project.name}).`
         : `New Pilot session started as "${title}" for project "${project.name}".`,
-      description ? `Mandate: ${description}` : "",
+      description ? `Description: ${description}` : "",
       `Your Pilot Docs folder is already initialized at ${paths.docsDir}. Do not run tools or read files yet.`,
       `Reply with one short, natural welcome line (under 15 words, no file paths, no meta talk about NOTES.md or instructions) letting the user know you are ready.`,
     ]
@@ -3066,7 +3066,7 @@ export default async function plugin(bb: BbPluginApi) {
             },
             description: {
               type: "string",
-              description: "Mandate — what this Pilot owns and keeps moving",
+              description: "Description — what this Pilot owns and keeps moving",
             },
             docs: {
               type: "string",
@@ -3154,7 +3154,7 @@ export default async function plugin(bb: BbPluginApi) {
               `Section: ${payload.sectionName ? `${payload.sectionName} (${payload.sectionId})` : "(none)"}`,
               `Docs: ${payload.docsDir}`,
             ];
-            if (payload.description) lines.push(`Mandate: ${payload.description}`);
+            if (payload.description) lines.push(`Description: ${payload.description}`);
             if (payload.createdFiles.length > 0) {
               lines.push(
                 `Scaffolded: ${payload.createdFiles.map((p) => p.split("/").at(-1)).join(", ")}`,
@@ -3181,7 +3181,7 @@ export default async function plugin(bb: BbPluginApi) {
             },
             description: {
               type: "string",
-              description: "Mandate — what this Pilot owns",
+              description: "Description — what this Pilot owns",
             },
             docs: {
               type: "string",
