@@ -696,6 +696,54 @@ export const rpcContract = defineRpcContract({
       reparentedCrewCount: z.number(),
     }),
   },
+  settleCrew: {
+    input: z
+      .object({
+        threadId: z.string().min(1),
+        force: z.boolean().optional(),
+      })
+      .strict(),
+    output: z.object({
+      settled: z.boolean(),
+      threadId: z.string(),
+      parentPilotThreadId: z.string().nullable(),
+    }),
+  },
+  settleFinishedCrew: {
+    input: z
+      .object({
+        pilotThreadId: z.string().min(1),
+        keepRecent: z.number().int().min(0).max(50).optional(),
+      })
+      .strict(),
+    output: z.object({
+      settledIds: z.array(z.string()),
+      skippedCount: z.number(),
+      keptRecentCount: z.number(),
+    }),
+  },
+  unsettleCrew: {
+    input: z
+      .object({
+        threadId: z.string().min(1),
+      })
+      .strict(),
+    output: z.object({
+      unsettled: z.boolean(),
+      threadId: z.string(),
+    }),
+  },
+  listSettledCrew: {
+    input: z
+      .object({
+        pilotThreadId: z.string().min(1),
+        limit: z.number().int().min(1).max(100).optional(),
+      })
+      .strict(),
+    output: z.object({
+      crew: z.array(crewThreadSummarySchema),
+    }),
+  },
   getSkillFile: {
     input: z
       .object({
@@ -1276,12 +1324,39 @@ export default async function plugin(bb: BbPluginApi) {
   warmAllCrewDigestsInBackground();
   bb.log.info(`Pilot plugin loaded (${pilotIndex.size} tracked Pilot thread(s))`);
 
-  // Keep Pilot index & UI live on thread lifecycle events
-  const notifyIfRelevant = (thread: { id: string; parentThreadId?: string | null }, reason: string) => {
-    if (pilotIndex.has(thread.id)) refreshProjectsInBackground();
-    if (pilotIndex.has(thread.id) || (thread.parentThreadId && pilotIndex.has(thread.parentThreadId))) {
+  // Keep Pilot index & UI live on thread lifecycle events.
+  // Urgent events publish immediately; rapid active/idle crew bursts coalesce over 300ms.
+  const coalescedTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  const notifyIfRelevant = (
+    thread: { id: string; parentThreadId?: string | null },
+    reason: string,
+    urgent = true,
+  ) => {
+    const isPilot = pilotIndex.has(thread.id);
+    const parentPilotId =
+      thread.parentThreadId && pilotIndex.has(thread.parentThreadId) ? thread.parentThreadId : null;
+    if (isPilot) refreshProjectsInBackground();
+    if (!isPilot && !parentPilotId) return;
+
+    const bucketKey = parentPilotId ?? thread.id;
+    if (urgent) {
+      const pending = coalescedTimers.get(bucketKey);
+      if (pending) {
+        clearTimeout(pending);
+        coalescedTimers.delete(bucketKey);
+      }
       bb.realtime.publish("pilots:changed", { reason, threadId: thread.id });
+      return;
     }
+
+    if (coalescedTimers.has(bucketKey)) return;
+    coalescedTimers.set(
+      bucketKey,
+      setTimeout(() => {
+        coalescedTimers.delete(bucketKey);
+        bb.realtime.publish("pilots:changed", { reason, threadId: thread.id });
+      }, 300),
+    );
   };
 
   bb.events.on("thread.active", ({ thread }) => {
@@ -1290,9 +1365,9 @@ export default async function plugin(bb: BbPluginApi) {
     } else if (thread.parentThreadId && pilotIndex.has(thread.parentThreadId)) {
       void warmCrewDigestForPilot(thread.parentThreadId);
     }
-    notifyIfRelevant(thread, "active");
+    notifyIfRelevant(thread, "active", false);
   });
-  bb.events.on("thread.idle", ({ thread }) => notifyIfRelevant(thread, "idle"));
+  bb.events.on("thread.idle", ({ thread }) => notifyIfRelevant(thread, "idle", false));
   bb.events.on("thread.failed", ({ thread }) => notifyIfRelevant(thread, "failed"));
   bb.events.on("thread.archived", ({ thread }) => notifyIfRelevant(thread, "archived"));
   bb.events.on("thread.unarchived", ({ thread }) => notifyIfRelevant(thread, "unarchived"));
@@ -1506,6 +1581,130 @@ export default async function plugin(bb: BbPluginApi) {
       crew.push(...page);
       if (page.length < THREAD_PAGE_SIZE) return crew;
     }
+  }
+
+  function isCrewBusyStatus(status: string): boolean {
+    return (
+      status === "active" ||
+      status === "running" ||
+      status === "starting" ||
+      status === "pending" ||
+      status === "stopping"
+    );
+  }
+
+  async function settleCrewCore(threadId: string, force = false) {
+    const thread = await bb.sdk.threads.get({ threadId });
+    if (pilotIndex.has(thread.id)) {
+      throw new PluginCliError("Cannot settle a Pilot thread as crew. Use rollover or demote instead.", {
+        code: "is_pilot",
+      });
+    }
+    const parentPilotThreadId =
+      thread.parentThreadId && pilotIndex.has(thread.parentThreadId) ? thread.parentThreadId : null;
+    if (!force) {
+      if (isCrewBusyStatus(thread.status)) {
+        throw new PluginCliError(
+          `Crew thread ${thread.title || threadId} is currently ${thread.status}. Wait for it to finish or pass --force.`,
+          { code: "crew_busy" },
+        );
+      }
+      const interactions = await bb.sdk.threads.interactions.list({ threadId }).catch(() => []);
+      if (interactions.some((i) => i.status === "pending") || thread.status === "error") {
+        throw new PluginCliError(
+          `Crew thread ${thread.title || threadId} still needs attention. Resolve it or pass --force.`,
+          { code: "crew_needs_attention" },
+        );
+      }
+    }
+    await bb.sdk.threads.archive({ threadId });
+    if (parentPilotThreadId) {
+      void warmCrewDigestForPilot(parentPilotThreadId);
+    }
+    bb.realtime.publish("pilots:changed", { reason: "settled", threadId });
+    return { settled: true, threadId, parentPilotThreadId };
+  }
+
+  async function settleFinishedCrewCore(pilotThreadId: string, keepRecent = 0) {
+    if (!pilotIndex.has(pilotThreadId)) {
+      throw new PluginCliError(`Thread ${pilotThreadId} is not a tracked Pilot.`, {
+        code: "pilot_not_found",
+      });
+    }
+    const crew = await listAllCrewThreads(pilotThreadId);
+    const candidates: ThreadRow[] = [];
+    let skippedCount = 0;
+
+    for (const c of crew) {
+      if (isCrewBusyStatus(c.status) || Boolean(c.hasPendingInteraction) || c.status === "error") {
+        skippedCount += 1;
+        continue;
+      }
+      candidates.push(c);
+    }
+
+    candidates.sort((a, b) => b.updatedAt - a.updatedAt);
+    const toKeep = Math.min(keepRecent, candidates.length);
+    const toSettle = candidates.slice(toKeep);
+    const settledIds: string[] = [];
+
+    for (const c of toSettle) {
+      try {
+        await bb.sdk.threads.archive({ threadId: c.id });
+        settledIds.push(c.id);
+      } catch (err) {
+        skippedCount += 1;
+        bb.log.warn(
+          `Could not settle crew thread ${c.id}: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
+    }
+
+    if (settledIds.length > 0) {
+      void warmCrewDigestForPilot(pilotThreadId);
+      bb.realtime.publish("pilots:changed", { reason: "settled-batch", threadId: pilotThreadId });
+    }
+
+    return {
+      settledIds,
+      skippedCount,
+      keptRecentCount: toKeep,
+    };
+  }
+
+  async function unsettleCrewCore(threadId: string) {
+    await bb.sdk.threads.unarchive({ threadId });
+    const thread = await bb.sdk.threads.get({ threadId }).catch(() => null);
+    if (thread?.parentThreadId && pilotIndex.has(thread.parentThreadId)) {
+      void warmCrewDigestForPilot(thread.parentThreadId);
+    }
+    bb.realtime.publish("pilots:changed", { reason: "unsettled", threadId });
+    return { unsettled: true, threadId };
+  }
+
+  async function listSettledCrewCore(pilotThreadId: string, limit = 50) {
+    await refreshProjects();
+    const settled = await bb.sdk.threads.list({
+      parentThreadId: pilotThreadId,
+      archived: true,
+      limit,
+    });
+    const sorted = [...settled].sort((a, b) => b.updatedAt - a.updatedAt);
+    return {
+      crew: sorted.map((c) => ({
+        id: c.id,
+        title: c.title,
+        status: c.status,
+        providerId: c.providerId,
+        model: null,
+        projectId: c.projectId,
+        projectName: projectCache.get(c.projectId)?.name ?? c.projectId,
+        updatedAt: c.updatedAt,
+        hasPendingInteraction: Boolean(c.hasPendingInteraction),
+        needsAttention: Boolean(c.hasPendingInteraction) || c.status === "error",
+        attentionLabel: c.status === "error" ? "Run failed" : null,
+      })),
+    };
   }
 
   function resolveEnvironment(
@@ -3020,6 +3219,18 @@ export default async function plugin(bb: BbPluginApi) {
     async rolloverPilot(input) {
       return rolloverPilotCore(input);
     },
+    async settleCrew({ threadId, force }) {
+      return settleCrewCore(threadId, Boolean(force));
+    },
+    async settleFinishedCrew({ pilotThreadId, keepRecent }) {
+      return settleFinishedCrewCore(pilotThreadId, keepRecent ?? 0);
+    },
+    async unsettleCrew({ threadId }) {
+      return unsettleCrewCore(threadId);
+    },
+    async listSettledCrew({ pilotThreadId, limit }) {
+      return listSettledCrewCore(pilotThreadId, limit ?? 50);
+    },
     async getSkillFile({ threadId, name }) {
       const rec = pilotIndex.get(threadId);
       if (!rec) throw new Error(`Pilot not found for thread ${threadId}`);
@@ -3429,6 +3640,102 @@ export default async function plugin(bb: BbPluginApi) {
             return {
               exitCode: 0,
               stdout: `Released ${payload.threadId} from its Pilot.\n`,
+            };
+          },
+        }),
+
+        settle: cliCommand({
+          summary: "Settle (archive out of active lists) finished crew threads",
+          options: {
+            thread: {
+              type: "string",
+              description: "Specific crew thread ID to settle",
+            },
+            "all-finished": {
+              type: "boolean",
+              description: "Settle all finished idle crew threads for a Pilot",
+            },
+            pilot: {
+              type: "string",
+              description: "Pilot thread ID (defaults to current thread when using --all-finished)",
+            },
+            "keep-recent": {
+              type: "string",
+              description: "Number of most recently updated idle crew threads to keep active (default 0)",
+            },
+            force: {
+              type: "boolean",
+              description: "Settle a single crew thread even if running or needing attention",
+            },
+            json: {
+              type: "boolean",
+              description: "Emit machine-readable JSON",
+            },
+          },
+          async run({ options }, ctx) {
+            if (options["all-finished"]) {
+              const pilotId = options.pilot?.trim() || ctx.threadId?.trim();
+              if (!pilotId) {
+                throw new PluginCliError("Pass --pilot <pilot-thread-id> or run inside a Pilot thread.", {
+                  code: "missing_pilot",
+                });
+              }
+              const parsedKeep = options["keep-recent"]
+                ? Number.parseInt(options["keep-recent"], 10)
+                : 0;
+              if (!Number.isFinite(parsedKeep) || parsedKeep < 0) {
+                throw new PluginCliError("--keep-recent must be a non-negative integer.", {
+                  code: "invalid_keep_recent",
+                });
+              }
+              const payload = await settleFinishedCrewCore(pilotId, parsedKeep);
+              if (options.json) {
+                return { exitCode: 0, stdout: `${JSON.stringify(payload, null, 2)}\n` };
+              }
+              return {
+                exitCode: 0,
+                stdout: `Settled ${payload.settledIds.length} finished crew thread(s) (kept ${payload.keptRecentCount} recent, skipped ${payload.skippedCount} active/attention).\n`,
+              };
+            }
+
+            const threadId = options.thread?.trim();
+            if (!threadId) {
+              throw new PluginCliError("Pass --thread <crew-thread-id> or --all-finished.", {
+                code: "missing_thread",
+              });
+            }
+            const payload = await settleCrewCore(threadId, Boolean(options.force));
+            if (options.json) {
+              return { exitCode: 0, stdout: `${JSON.stringify(payload, null, 2)}\n` };
+            }
+            return {
+              exitCode: 0,
+              stdout: `Settled crew thread ${payload.threadId}.\n`,
+            };
+          },
+        }),
+
+        unsettle: cliCommand({
+          summary: "Restore a settled crew thread back to active",
+          options: {
+            thread: {
+              type: "string",
+              required: true,
+              description: "Settled crew thread ID to restore",
+            },
+            json: {
+              type: "boolean",
+              description: "Emit machine-readable JSON",
+            },
+          },
+          async run({ options }) {
+            const payload = await unsettleCrewCore(options.thread.trim());
+            if (options.json) {
+              return { exitCode: 0, stdout: `${JSON.stringify(payload, null, 2)}\n` };
+            }
+            return {
+              exitCode: 0,
+              stdout: `Restored crew thread ${payload.threadId} to active.\n`,
             };
           },
         }),

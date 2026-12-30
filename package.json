@@ -1,6 +1,6 @@
 {
   "name": "bb-pilot",
-  "version": "0.6.3",
+  "version": "0.7.0",
   "description": "Always-on project leads for bb — delegate to crew threads across any agent, watch them live in side-panel tabs, and keep Markdown docs outside git.",
   "license": "MIT",
   "homepage": "https://github.com/moinulmoin/bb-pilot#readme",
@@ -27,6 +27,7 @@
     "screenshots",
     "src",
     "skills",
+    "themes",
     "README.md",
     "PLUGIN_OVERVIEW.md",
     "LICENSE"
@@ -45,6 +46,18 @@
     "app": "./app.tsx",
     "skills": [
       "skills"
+    ],
+    "themes": [
+      {
+        "id": "pilot-calm",
+        "name": "Pilot Calm",
+        "description": "Calm, airy reading typography and soft surfaces inspired by Capy and T3 Code.",
+        "css": "./themes/pilot-calm.css",
+        "codeTheme": {
+          "light": "pierre-light",
+          "dark": "pierre-dark"
+        }
+      }
     ]
   },
   "bbMarketplace": {

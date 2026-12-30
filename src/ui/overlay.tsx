@@ -1,8 +1,13 @@
-import { useEffect, useState } from "react";
-import { useBbNavigate, useSettings } from "@get-bb/plugin-sdk/app";
+import { useEffect, useRef, useState } from "react";
+import {
+  experimental_useAppPanel as useAppPanel,
+  useBbNavigate,
+  useSettings,
+} from "@get-bb/plugin-sdk/app";
 import { CreatePilotForm, ModalStateLoader, PromoteThreadForm } from "./modals.js";
 import {
   PILOT_MODAL_EVENTS,
+  openCrewSideTab,
   openPilotModal,
   takePendingModal,
   usePilotState,
@@ -124,12 +129,105 @@ function useSectionCreateButton(sectionName: string): void {
   }, [sectionName]);
 }
 
+const THREAD_PATH_RE = /\/threads\/([^/?#]+)/u;
+
+function activeThreadIdFromLocation(): string | null {
+  const match = THREAD_PATH_RE.exec(window.location.pathname);
+  return match?.[1] ? decodeURIComponent(match[1]) : null;
+}
+
+/**
+ * When viewing a Pilot thread, plain-clicking one of its crew rows in BB's native sidebar
+ * opens that crew thread beside the Pilot in the right side panel instead of replacing the
+ * Pilot conversation. Cmd/Ctrl/Shift/Alt+click still opens normally.
+ */
+function useSidebarCrewRightPanelRedirect(): void {
+  const { state } = usePilotState();
+  const panel = useAppPanel();
+  const navigate = useBbNavigate();
+
+  const crewByPilotRef = useRef<Map<string, Map<string, string>>>(new Map());
+  const panelRef = useRef(panel);
+  const navigateRef = useRef(navigate);
+  panelRef.current = panel;
+  navigateRef.current = navigate;
+
+  useEffect(() => {
+    const map = new Map<string, Map<string, string>>();
+    for (const pilot of state?.pilots ?? []) {
+      const crewMap = new Map<string, string>();
+      for (const c of pilot.crew) {
+        crewMap.set(c.id, c.title || c.id);
+      }
+      map.set(pilot.threadId, crewMap);
+    }
+    crewByPilotRef.current = map;
+  }, [state]);
+
+  useEffect(() => {
+    const onClick = (event: MouseEvent) => {
+      if (
+        event.defaultPrevented ||
+        event.button !== 0 ||
+        event.metaKey ||
+        event.ctrlKey ||
+        event.shiftKey ||
+        event.altKey
+      ) {
+        return;
+      }
+      const target = event.target;
+      if (!(target instanceof Element)) return;
+      if (target.closest("[data-bb-pilot-thread-list]")) return;
+
+      const sidebarRow = target.closest<HTMLElement>("[data-sidebar-thread-id]");
+      if (!sidebarRow) return;
+
+      // Ignore clicks on hover action controls (archive, menu, chevron) inside the row.
+      const nestedInteractive = target.closest<HTMLElement>(
+        "button, [role='button'], [role='menuitem']",
+      );
+      if (
+        nestedInteractive &&
+        nestedInteractive !== sidebarRow &&
+        !nestedInteractive.contains(sidebarRow) &&
+        nestedInteractive.getAttribute("data-sidebar-thread-id") === null &&
+        (nestedInteractive.getAttribute("aria-haspopup") !== null ||
+          nestedInteractive.getAttribute("aria-expanded") !== null ||
+          nestedInteractive.getAttribute("aria-label") !== null)
+      ) {
+        return;
+      }
+
+      const activeThreadId = activeThreadIdFromLocation();
+      if (!activeThreadId) return;
+      const crewMap = crewByPilotRef.current.get(activeThreadId);
+      if (!crewMap) return;
+
+      const clickedThreadId = sidebarRow.getAttribute("data-sidebar-thread-id");
+      if (!clickedThreadId) return;
+      const crewTitle = crewMap.get(clickedThreadId);
+      if (crewTitle === undefined) return;
+
+      event.preventDefault();
+      event.stopPropagation();
+      openCrewSideTab(panelRef.current, navigateRef.current, clickedThreadId, crewTitle);
+    };
+
+    document.addEventListener("click", onClick, true);
+    return () => {
+      document.removeEventListener("click", onClick, true);
+    };
+  }, []);
+}
+
 /** Mounted once per app window: owns the Create and Promote modals over any page. */
 export function PilotOverlay() {
   const { values } = useSettings();
   const [modal, setModal] = useState<PilotModalRequest | null>(null);
 
   useSectionCreateButton(String(values?.sectionName ?? "Pilots").trim());
+  useSidebarCrewRightPanelRedirect();
 
   useEffect(() => {
     const openCreate = (event: Event) => {

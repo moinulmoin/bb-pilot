@@ -146,7 +146,22 @@ export function ensureDocsScaffold(
   if (
     writeIfMissing(
       paths.pilotRulesPath,
-      `# ${heading} — Pilot Rules\n${descBlock}\nProject-specific rules, routing overrides, and guardrails read ONLY by this Pilot (crew threads do not read this file).\n`,
+      [
+        `# ${heading} — Pilot Rules`,
+        descBlock.trim(),
+        `Rules, model routing, and guardrails read ONLY by this Pilot (crew threads do not read this file).`,
+        ``,
+        `## Standing Rules`,
+        `- When the user states a durable preference ("from now on, always…"), record a dated bullet here (Pilot-only) or in \`CREW.md\` (crew-wide) and confirm.`,
+        `- Prefer independent review from a different model/provider before merging consequential changes.`,
+        `- Settle completed crew threads (\`bb pilot settle --thread <id>\`) once their work is merged or summarized in \`NOTES.md\`.`,
+        ``,
+        `## Model Routing`,
+        `<!-- Optional per-role routing preferences, e.g. Builder / Independent Reviewer / Research. -->`,
+        ``,
+      ]
+        .filter((line, idx, arr) => !(line === "" && (idx === 0 || arr[idx - 1] === "")))
+        .join("\n"),
     )
   ) {
     created.push(paths.pilotRulesPath);
@@ -155,7 +170,12 @@ export function ensureDocsScaffold(
   if (
     writeIfMissing(
       paths.crewRulesPath,
-      `<!-- Standing rules injected into every crew thread spawned by this Pilot. Leave empty or add concise project rules below. -->\n`,
+      [
+        `<!-- Standing rules injected into every crew thread spawned by this Pilot. -->`,
+        `- Prove changes by running the real check or behavior; report only what you actually ran.`,
+        `- For long logs, audits, or multi-file reports, save the full report under \`reports/<slug>.md\` in Pilot Docs and reply to the Pilot with a concise summary (≤5 lines) plus the report path.`,
+        ``,
+      ].join("\n"),
     )
   ) {
     created.push(paths.crewRulesPath);
@@ -528,7 +548,7 @@ export function buildPilotInstructions(opts: {
     opts.docsVaultName
       ? `Self-maintenance: update NOTES.md directly as your living plan & state, update your one-line summary with \`bb pilot update --description "..."\`, and when proposing standing-rule changes to \`${opts.docsName}/PILOT.md\` or \`${opts.docsName}/CREW.md\` prefer \`bb docs propose --vault ${JSON.stringify(opts.docsVaultName)}\` so the user can review and accept the diff — only write PILOT.md/CREW.md directly if the user explicitly asks you to.`
       : `Self-maintenance: when the user first defines what you own (or refines your role), capture standing Pilot rules in PILOT.md, crew-wide rules in CREW.md, keep your plan current in NOTES.md, and update your one-line summary with \`bb pilot update --description "..."\`.`,
-    `Stay thin: delegate coding, research, and tests to crew threads via \`bb thread spawn --project ${JSON.stringify(spawnProject)} --parent-self --parent-notifications auto ...\` so they wake you when done or blocked. Ask crew threads to save long findings in \`reports/\` and use \`bb thread tell\` / \`wait\` / \`output\`, \`bb tasks\`, and \`bb memory\` as needed.`,
+    `Stay thin: delegate coding, research, and tests to crew threads via \`bb thread spawn --project ${JSON.stringify(spawnProject)} --parent-self --parent-notifications auto ...\` so they wake you when done or blocked. Give crew threads front-loaded short titles (≤36 chars, e.g. "PR #1128 review", "PostHog alert IDs") instead of verbose prefixes. Ask crew threads to write long findings to \`reports/<slug>.md\` and return a ≤5-line summary + path. Settle finished crew with \`bb pilot settle --thread <id>\` (or \`bb pilot settle --all-finished --keep-recent 5\`) once summarized in NOTES.md so active lists stay calm.`,
   );
 
   const sections: string[] = [headerLines.join("\n")];
@@ -572,7 +592,7 @@ export function buildCrewInstructions(opts: {
   const label = opts.pilotName?.trim() || opts.docsName;
   const lines: string[] = [
     `# Crew Rules (from Pilot ${JSON.stringify(label)})`,
-    `If asked to write a standalone report or handoff artifact outside git, save it under ${JSON.stringify(paths.reportsDir)}.`,
+    `Save long audits, logs, or handoff artifacts outside git under ${JSON.stringify(paths.reportsDir)} and keep your final reply concise (≤5 lines + report path) so the Pilot's context stays lean.`,
   ];
 
   if (skillEntries.length > 0) {

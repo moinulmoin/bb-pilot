@@ -1,19 +1,29 @@
 import {
   definePluginApp,
   experimental_THREAD_ACTION_GROUPS,
+  experimental_THREAD_INFO_SECTION_GROUPS,
+  useRpc,
 } from "@get-bb/plugin-sdk/app";
+import { toast } from "sonner";
+import type { rpcContract } from "./server.js";
 import { PilotOverlay } from "./src/ui/overlay.js";
 import { PilotsPanel } from "./src/ui/panel.js";
-import { openPilotModal, usePilotState } from "./src/ui/shared.js";
+import { PilotRowMetadata, usePilotRowMetadataData } from "./src/ui/row-metadata.js";
+import { errorMessage, openPilotModal, usePilotState } from "./src/ui/shared.js";
 import { PilotsSidebar } from "./src/ui/sidebar.js";
 import {
   CrewChatTab,
+  PilotContextCardSection,
   PilotCrewTab,
-  PilotThreadHeaderRow,
+  PilotLiveBannerAction,
+  PilotLiveBannerDetails,
+  PilotLiveBannerSummary,
   useCrewChatPresentation,
   useIsCrewPanelSurface,
   useIsPilotThread,
+  usePilotBannerVisible,
 } from "./src/ui/thread.js";
+import { PilotsThreadList } from "./src/ui/thread-list.js";
 
 export default definePluginApp((app) => {
   app.slots.navPanel({
@@ -28,6 +38,21 @@ export default definePluginApp((app) => {
   app.slots.experimental_appOverlay({
     id: "create-pilot-overlay",
     component: PilotOverlay,
+  });
+
+  app.slots.experimental_threadList({
+    id: "pilots",
+    title: "Pilots",
+    description:
+      "Pilots-first sidebar with custom icons, active + top-5 crew that open beside the Pilot, and T3-style Working/Settled threads.",
+    component: PilotsThreadList,
+  });
+
+  app.slots.experimental_threadRowMetadata({
+    id: "pilot-status",
+    order: 10,
+    useData: usePilotRowMetadataData,
+    component: PilotRowMetadata,
   });
 
   app.slots.experimental_threadAction({
@@ -59,10 +84,65 @@ export default definePluginApp((app) => {
     },
   });
 
-  app.slots.experimental_threadHeaderRow({
-    id: "pilot-crew-bar",
+  app.slots.experimental_threadAction({
+    id: "settle-crew-thread",
+    title: "Settle crew thread",
+    icon: "Archive",
+    group: experimental_THREAD_ACTION_GROUPS.lifecycle,
+    order: 20,
+    useData() {
+      const { state } = usePilotState();
+      const rpc = useRpc<typeof rpcContract>();
+      const crewIds = new Set<string>();
+      for (const pilot of state?.pilots ?? []) {
+        for (const c of pilot.crew) {
+          crewIds.add(c.id);
+        }
+      }
+      return { crewIds, rpc };
+    },
+    item({ thread, data }) {
+      if (thread.archivedAt !== null || !data.crewIds.has(thread.id)) return null;
+      return {
+        label: "Settle crew thread",
+        icon: "Archive",
+        async run() {
+          try {
+            await data.rpc.call("settleCrew", { threadId: thread.id });
+            toast.success("Crew thread settled");
+          } catch (err) {
+            toast.error(errorMessage(err, "Could not settle crew thread."));
+          }
+        },
+      };
+    },
+  });
+
+  // Replaces the old top header ribbon:
+  // - banner: above-composer live strip, ONLY visible when crew are running or need you (0px when idle)
+  // - card: desktop upper-right Thread Context Card section (Docs, Fresh session, active + top-5 crew, Lineage)
+  app.slots.experimental_threadContextItem({
+    id: "pilot-context",
+    title: "Pilot",
+    group: experimental_THREAD_INFO_SECTION_GROUPS.related,
     order: 10,
-    component: PilotThreadHeaderRow,
+    banner: {
+      useVisible: usePilotBannerVisible,
+      summary: PilotLiveBannerSummary,
+      action: PilotLiveBannerAction,
+      details: PilotLiveBannerDetails,
+    },
+    card: {
+      section: PilotContextCardSection,
+    },
+  });
+
+  // Also mount the same calm Pilot section in the Info tab for mobile / narrow viewports.
+  app.slots.experimental_threadInfoSection({
+    id: "pilot-details",
+    group: experimental_THREAD_INFO_SECTION_GROUPS.related,
+    order: 10,
+    component: PilotContextCardSection,
   });
 
   app.slots.experimental_tab({

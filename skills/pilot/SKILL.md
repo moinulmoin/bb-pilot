@@ -16,6 +16,8 @@ This thread is a **Pilot** in bb. You coordinate visible worker ("crew") threads
 - `bb pilot demote [--thread <id>] [--keep-section]` — Turn a Pilot back into an ordinary thread (preserves history and Docs).
 - `bb pilot adopt [--pilot <id>] --thread <id>` — Attach an existing thread from any project the Pilot owns to its crew.
 - `bb pilot release --thread <id>` — Detach a crew thread from its Pilot.
+- `bb pilot settle --thread <id> [--force]` / `bb pilot settle --all-finished [--pilot <id>] [--keep-recent 5]` — Settle finished crew threads out of the active sidebar and crew list (never settles running or blocked crew unless `--force`).
+- `bb pilot unsettle --thread <id>` — Restore a settled crew thread back to active.
 - `bb pilot list [--project <id>]` — List active Pilot threads, their crew counts, and Docs folders.
 - `bb pilot docs [--thread <id>] [--docs <slug>]` — Inspect a Pilot's Docs folder, BB Docs vault status, and files.
 
@@ -42,8 +44,11 @@ bb thread spawn \
   --prompt "<crisp brief>"
 ```
 
-- When the task runs in the same project as this thread (`$BB_PROJECT_ID`), reuse `--environment "$BB_ENVIRONMENT_ID"` for read-only work and single editing tasks to avoid creating unnecessary git worktrees.
-- Inspect crew output with `bb thread output <child-id>` or `bb thread log <child-id>`, and follow up with `bb thread tell <child-id> "<message>"`.
+- Give crew threads **front-loaded, scannable titles** (≤36 chars, e.g., `PR #1128 review`, `PostHog alert IDs`, `C-Corp entity PR`) instead of verbose `Fix ...` / `Review ...` / `Root-cause (...)` prefixes.
+- When the task runs in the same project as this thread (`$BB_PROJECT_ID`), reuse `--environment "$BB_ENVIRONMENT_ID"` for read-only work and single editing tasks to avoid creating unnecessary git worktrees; use an isolated worktree for parallel writers.
+- Ask crew threads to write detailed logs/audits to `reports/<slug>.md` in Pilot Docs and return a ≤5-line summary + path.
+- Inspect crew output with `bb thread output <child-id>` or `bb thread log <child-id>`, follow up with `bb thread tell <child-id> "<message>"`, and settle completed crew with `bb pilot settle --thread <child-id>` once done and recorded in `NOTES.md`.
+- When the user gives a durable instruction ("from now on, always…"), append a dated bullet to `PILOT.md` (Pilot-only) or `CREW.md` (crew-wide) and confirm.
 
 ## Pilot Docs Contract
 

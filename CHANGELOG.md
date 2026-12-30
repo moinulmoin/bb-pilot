@@ -2,6 +2,19 @@
 
 All notable changes to `bb-pilot` are documented in this file.
 
+## [0.7.0] - 2026-12-30
+
+### Added
+- **Opt-in `Pilots` sidebar thread list** (*Settings → Appearance → Thread list → Pilots*): Capy-inspired Pilots-first section with custom Pilot icons, `Needs you` numeric badges, expandable active + top-5 recent crew (`Show N more` + hover `Settle`), and T3-style **Pinned → Active → Working → Settled** grouping for regular threads.
+- **Opt-in `Pilot Calm` theme** (*Settings → Appearance → Theme → Pilot Calm*): light and dark theme using BB's native typography and spacing tokens (`15px` / `1.62` reading scale, warm-paper light & low-glare dark surfaces) inspired by Capy and T3 Code.
+- **Crew `Settle` lifecycle (`bb pilot settle` / `unsettle` + UI):** settle finished idle crew threads out of active lists into a lazy-loaded collapsed **Settled** drawer (never settles running or attention-needing crew unless `--force`), plus 1-click **Settle idle** and **Previous sessions (Lineage)** links.
+- **Click crew → opens beside Pilot:** plain-clicking a crew row in the sidebar while viewing its Pilot opens the crew thread beside the Pilot instead of replacing the Pilot conversation (`Cmd/Ctrl+click` still opens normally).
+- **Batched row metadata badges (`experimental_threadRowMetadata`):** surfaces calm `N needs you` / `N crew running` indicators on Pilot and blocked crew rows.
+
+### Changed
+- **Zero-duplication calm thread chrome:** replaced the top header ribbon with BB's native `experimental_threadContextItem` — an above-composer live strip that appears **only** while crew are running or need you (0px when idle, mobile-safe by design) plus a lean **Pilot** section in BB's floating Thread Context Card and Info tab (Pilot Docs, Fresh session, Crew panel, `Needs you` shortcuts, and Previous sessions).
+- **Coalesced realtime updates & upgraded default `PILOT.md`/`CREW.md` templates:** rapid crew active/idle bursts coalesce over 300ms (urgent errors/approvals bypass immediately); default Pilot/Crew instructions encourage front-loaded short crew titles, path-only `reports/<slug>.md` handoffs, conversational standing-rule capture, independent cross-provider review, and settling completed crew.
+
 ## [0.6.3] - 2026-12-30
 
 ### Fixed

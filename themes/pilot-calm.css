@@ -1,0 +1,150 @@
+/*
+ * Pilot Calm — opt-in theme inspired by Capy and T3 Code's calm reading rhythm.
+ * Uses BB's native typography, spacing, and surface tokens; mode-independent tokens
+ * are re-declared on :root, .light, and .dark so nested theme previews never revert.
+ */
+
+:root,
+.light,
+.dark {
+  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", "Segoe UI", sans-serif;
+  --font-mono: "SF Mono", "JetBrains Mono", ui-monospace, Menlo, monospace;
+
+  /* Airier, Capy/T3-inspired chat typography & reading rhythm */
+  --text-2xs: 0.71875rem;
+  --text-2xs--line-height: 1.4;
+  --text-xs: 0.8125rem;
+  --text-xs--line-height: 1.48;
+  --text-sm: 0.9375rem;
+  --text-sm--line-height: 1.62;
+  --text-base: 1rem;
+  --text-base--line-height: 1.65;
+  --text-lg: 1.125rem;
+  --text-lg--line-height: 1.5;
+
+  --leading-relaxed: 1.66;
+  --chat-h1: 1.3rem;
+  --chat-h2: 1.1rem;
+  --chat-code: 0.84375rem;
+  --chat-pre: 0.8125rem;
+  --chat-pre-lh: 1.55;
+  --composer: 0.9375rem;
+
+  --radius: 0.625rem;
+  --bb-sidebar-row-height: 30px;
+}
+
+:root,
+.light {
+  --canvas: #fcfcfb;
+  --background: #fcfcfb;
+  --ink: #1b1b19;
+  --foreground: #1b1b19;
+  --sidebar: #f6f5f3;
+  --sidebar-foreground: #262522;
+  --sidebar-accent: #eceae5;
+  --sidebar-accent-foreground: #171715;
+  --sidebar-border: #e7e5df;
+  --card: #ffffff;
+  --card-foreground: #1b1b19;
+  --popover: #ffffff;
+  --popover-foreground: #1b1b19;
+  --muted: #f2f1ed;
+  --muted-foreground: #66645e;
+  --subtle-foreground: #84817a;
+  --accent: #efede8;
+  --accent-foreground: #1b1b19;
+  --secondary: #f2f1ed;
+  --secondary-foreground: #262522;
+  --border: #e6e4de;
+  --input: #dedcd5;
+  --primary: #1c1b19;
+  --primary-foreground: #fcfcfb;
+  --ring: #7c7972;
+  --state-hover: rgba(27, 27, 25, 0.045);
+  --state-active: rgba(27, 27, 25, 0.08);
+  --surface-selected: #eceae5;
+  --surface-selected-border: #d7d4cb;
+  --attention: #d97706;
+  --warning: #d97706;
+  --success: #15803d;
+  --destructive: #dc2626;
+}
+
+.dark {
+  --canvas: #16171a;
+  --background: #16171a;
+  --ink: #ececef;
+  --foreground: #ececef;
+  --sidebar: #121316;
+  --sidebar-foreground: #d8d9de;
+  --sidebar-accent: #1f2127;
+  --sidebar-accent-foreground: #f4f4f6;
+  --sidebar-border: #25272e;
+  --card: #1b1d22;
+  --card-foreground: #ececef;
+  --popover: #1e2026;
+  --popover-foreground: #ececef;
+  --muted: #1f2127;
+  --muted-foreground: #9a9da7;
+  --subtle-foreground: #777b86;
+  --accent: #24262e;
+  --accent-foreground: #f2f2f5;
+  --secondary: #22242b;
+  --secondary-foreground: #e2e3e8;
+  --border: #282a32;
+  --input: #32353f;
+  --primary: #ececef;
+  --primary-foreground: #141518;
+  --ring: #6b7280;
+  --state-hover: rgba(255, 255, 255, 0.05);
+  --state-active: rgba(255, 255, 255, 0.09);
+  --surface-selected: #23262e;
+  --surface-selected-border: #363946;
+  --attention: #f59e0b;
+  --warning: #f59e0b;
+  --success: #22c55e;
+  --destructive: #ef4444;
+}
+
+/* Comfortable Capy/T3-style chat reading rhythm */
+.bb-app-shell [data-timeline-row-list] {
+  font-size: var(--text-sm);
+  line-height: var(--leading-relaxed);
+  letter-spacing: -0.004em;
+}
+
+.bb-app-shell [data-timeline-row-list] [data-markdown-preview] p {
+  margin-block: 0.65em;
+}
+
+.bb-app-shell [data-timeline-row-list] [data-markdown-preview] li {
+  margin-block: 0.25em;
+}
+
+/* Compact T3/Capy-style composer: trims dead min-height whitespace, grows naturally as you type */
+.bb-app-shell form[data-promptbox] [data-promptbox-editor-scroll] {
+  min-height: 36px !important;
+  padding-top: 9px;
+  padding-bottom: 2px;
+}
+
+.bb-app-shell form[data-promptbox] [data-promptbox-action-row] {
+  padding-top: 2px;
+  padding-bottom: 6px;
+}
+
+.bb-app-shell [data-thread-window] .ProseMirror {
+  font-size: var(--composer);
+  line-height: 1.5;
+}
+
+@media (max-width: 767px) {
+  :root,
+  .light,
+  .dark {
+    --text-sm: 0.90625rem;
+    --text-sm--line-height: 1.58;
+    --composer: 0.9375rem;
+  }
+}
