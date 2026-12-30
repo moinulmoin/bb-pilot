@@ -63,7 +63,7 @@ bb plugin install https://github.com/moinulmoin/bb-pilot
 Or pin a release tag:
 
 ```sh
-bb plugin install git:https://github.com/moinulmoin/bb-pilot.git@v0.6.2
+bb plugin install git:https://github.com/moinulmoin/bb-pilot.git@v0.6.3
 ```
 
 To update later:

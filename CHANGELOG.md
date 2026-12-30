@@ -2,6 +2,11 @@
 
 All notable changes to `bb-pilot` are documented in this file.
 
+## [0.6.3] - 2026-12-30
+
+### Fixed
+- **Single-row Pilot thread header on mobile and narrow panes:** locked `PilotThreadHeaderRow` to a single `36px` row with a horizontally scrollable crew strip (prioritizing `Needs you` and running crew first), hidden duplicate Pilot title below `@md`, and pinned `context% / Docs / Crew` actions so large crews never swallow the thread timeline on mobile.
+
 ## [0.6.2] - 2026-12-30
 
 ### Changed

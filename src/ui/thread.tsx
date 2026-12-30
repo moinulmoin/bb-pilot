@@ -210,22 +210,24 @@ export function PilotThreadHeaderRow({ threadId }: ExperimentalThreadHeaderRowPr
   if (context.kind === "unconfigured-in-section") {
     return (
       <>
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-muted/40 px-4 py-2 text-xs">
-          <div className="flex items-center gap-2 text-muted-foreground">
-            <Icon name="Compass" className="size-3.5 text-foreground" aria-hidden />
-            <span>
-              This thread is in{" "}
-              <span className="font-medium text-foreground">{context.sectionName}</span> without
-              Pilot Docs yet.
-            </span>
+        <div className="@container w-full min-w-0 overflow-hidden border-b border-border bg-muted/40 text-xs">
+          <div className="flex h-9 items-center justify-between gap-2 px-3 @md:px-4">
+            <div className="flex min-w-0 items-center gap-2 text-muted-foreground">
+              <Icon name="Compass" className="size-3.5 shrink-0 text-foreground" aria-hidden />
+              <span className="truncate">
+                This thread is in{" "}
+                <span className="font-medium text-foreground">{context.sectionName}</span> without
+                Pilot Docs yet.
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowSetupModal(true)}
+              className="shrink-0 whitespace-nowrap rounded-md bg-primary px-2.5 py-1 text-xs font-medium text-primary-foreground hover:opacity-90"
+            >
+              Set up as Pilot
+            </button>
           </div>
-          <button
-            type="button"
-            onClick={() => setShowSetupModal(true)}
-            className="rounded-md bg-primary px-2.5 py-1 text-xs font-medium text-primary-foreground hover:opacity-90"
-          >
-            Set up as Pilot
-          </button>
         </div>
 
         {showSetupModal && (
@@ -252,6 +254,8 @@ export function PilotThreadHeaderRow({ threadId }: ExperimentalThreadHeaderRowPr
   }
 
   const { pilot, docsRoot, docsVault, contextUsage } = context;
+  const { needsYou, running, idle } = partitionCrew(pilot.crew);
+  const orderedCrew = [...needsYou, ...running, ...idle];
   const docsHref =
     docsVault.connected && docsVault.vaultId
       ? buildBbDocsHref(docsVault.vaultId, pilot.docs, "NOTES.md")
@@ -283,125 +287,132 @@ export function PilotThreadHeaderRow({ threadId }: ExperimentalThreadHeaderRowPr
 
   return (
     <>
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-muted/25 px-4 py-1.5 text-xs">
-        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
+      <div className="@container w-full min-w-0 overflow-hidden border-b border-border bg-muted/25 text-xs">
+        <div className="flex h-9 items-center gap-2 px-3 @md:px-4">
           <span
             title={
               pilot.description
                 ? `${pilot.description} · ${formatDocsPath(pilot.docsDir, docsRoot, pilot.docs)}`
                 : formatDocsPath(pilot.docsDir, docsRoot, pilot.docs)
             }
-            className="inline-flex items-center gap-1.5 pr-1 font-medium text-foreground"
+            className="hidden shrink-0 items-center gap-1.5 pr-1 font-medium text-foreground @md:inline-flex"
           >
             <PilotIcon providerId={pilot.providerId} icon={pilot.icon} size="sm" />
             <span className="max-w-[140px] truncate">{pilot.name}</span>
           </span>
 
-          <span className="text-border" aria-hidden="true">
+          <span className="hidden shrink-0 text-border @md:inline" aria-hidden="true">
             |
           </span>
 
-          {pilot.crew.length === 0 ? (
-            <span className="text-muted-foreground">No crew threads yet</span>
-          ) : (
-            pilot.crew.map((c) => {
-              const label = c.title || c.id;
-              const tabState = getCrewSideTabState(panelTabs, c.id);
-              return (
-                <button
-                  key={c.id}
-                  type="button"
-                  aria-pressed={tabState.active}
-                  title={
-                    c.needsAttention
-                      ? `Needs you: ${c.attentionLabel ?? "Waiting"} · Click to open in side panel`
-                      : tabState.active
-                        ? "Showing in side panel · Click to hide · Right-click for split or full screen"
-                        : "Click to open in side panel · Right-click for split or full screen"
-                  }
-                  onClick={() => toggleChildInSidePanel(c.id, label)}
-                  onContextMenu={(e) => {
-                    e.preventDefault();
-                    setMenu({ x: e.clientX, y: e.clientY, threadId: c.id, title: label });
-                  }}
-                  className={`inline-flex max-w-[200px] items-center gap-1.5 rounded-md border px-2 py-0.5 text-xs transition-colors ${
-                    c.needsAttention
-                      ? "border-amber-500/45 bg-amber-500/10 font-medium text-foreground hover:bg-amber-500/20"
-                      : tabState.active
-                        ? "border-foreground/40 bg-accent font-medium text-foreground"
-                        : tabState.open
-                          ? "border-border bg-accent/50 text-foreground hover:bg-accent"
-                          : "border-border bg-card text-foreground hover:bg-accent"
-                  }`}
-                >
-                  {c.needsAttention ? (
-                    <span className="size-1.5 shrink-0 rounded-full bg-amber-500" aria-hidden="true" />
-                  ) : (
-                    <StatusDot status={c.status} />
-                  )}
-                  <span className="truncate">{label}</span>
-                </button>
-              );
-            })
-          )}
-        </div>
+          <div className="flex min-w-0 flex-1 flex-nowrap items-center gap-1.5 overflow-x-auto py-0.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+            {orderedCrew.length === 0 ? (
+              <span className="truncate whitespace-nowrap text-muted-foreground">
+                No crew threads yet
+              </span>
+            ) : (
+              orderedCrew.map((c) => {
+                const label = c.title || c.id;
+                const tabState = getCrewSideTabState(panelTabs, c.id);
+                return (
+                  <button
+                    key={c.id}
+                    type="button"
+                    aria-pressed={tabState.active}
+                    title={
+                      c.needsAttention
+                        ? `Needs you: ${c.attentionLabel ?? "Waiting"} · Click to open in side panel`
+                        : tabState.active
+                          ? "Showing in side panel · Click to hide · Right-click for split or full screen"
+                          : "Click to open in side panel · Right-click for split or full screen"
+                    }
+                    onClick={() => toggleChildInSidePanel(c.id, label)}
+                    onContextMenu={(e) => {
+                      e.preventDefault();
+                      setMenu({ x: e.clientX, y: e.clientY, threadId: c.id, title: label });
+                    }}
+                    className={`inline-flex max-w-[150px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md border px-2 py-0.5 text-xs transition-colors @md:max-w-[190px] ${
+                      c.needsAttention
+                        ? "border-amber-500/45 bg-amber-500/10 font-medium text-foreground hover:bg-amber-500/20"
+                        : tabState.active
+                          ? "border-foreground/40 bg-accent font-medium text-foreground"
+                          : tabState.open
+                            ? "border-border bg-accent/50 text-foreground hover:bg-accent"
+                            : "border-border bg-card text-foreground hover:bg-accent"
+                    }`}
+                  >
+                    {c.needsAttention ? (
+                      <span
+                        className="size-1.5 shrink-0 rounded-full bg-amber-500"
+                        aria-hidden="true"
+                      />
+                    ) : (
+                      <StatusDot status={c.status} />
+                    )}
+                    <span className="truncate">{label}</span>
+                  </button>
+                );
+              })
+            )}
+          </div>
 
-        <div className="flex shrink-0 items-center gap-1">
-          {contextUsage && (
+          <div className="flex shrink-0 items-center gap-0.5 border-l border-border/60 pl-1.5 @md:gap-1 @md:pl-2">
+            {contextUsage && (
+              <button
+                type="button"
+                onClick={() => setShowRolloverModal(true)}
+                title={`${formatTokenCount(contextUsage.usedTokens)} / ${formatTokenCount(contextUsage.modelContextWindow)} tokens used (${contextUsage.percent}%). Click to roll into a fresh session.`}
+                className={`inline-flex items-center gap-1 whitespace-nowrap rounded px-1.5 py-0.5 text-[11px] transition-colors @md:px-2 ${
+                  highContext
+                    ? "bg-amber-500/15 font-medium text-amber-700 hover:bg-amber-500/25 dark:text-amber-300"
+                    : "text-muted-foreground hover:bg-accent hover:text-foreground"
+                }`}
+              >
+                <Icon name="RefreshCw" className="size-3 shrink-0" aria-hidden />
+                {contextUsage.percent}%
+              </button>
+            )}
+            {!contextUsage && (
+              <button
+                type="button"
+                onClick={() => setShowRolloverModal(true)}
+                title="Start a fresh session with updated Pilot Docs and active crew carried over"
+                className="inline-flex items-center gap-1 whitespace-nowrap rounded px-1.5 py-0.5 text-[11px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground @md:px-2"
+              >
+                <Icon name="RefreshCw" className="size-3 shrink-0" aria-hidden />
+                Fresh
+              </button>
+            )}
+            {docsHref ? (
+              <a
+                href={docsHref}
+                title={`Open ${pilot.docs}/NOTES.md in BB Docs`}
+                className="inline-flex items-center gap-1 whitespace-nowrap rounded px-1.5 py-0.5 text-[11px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground @md:px-2"
+              >
+                <Icon name="FileText" className="size-3 shrink-0" aria-hidden />
+                Docs
+              </a>
+            ) : (
+              <button
+                type="button"
+                onClick={() =>
+                  navigate.toPluginPanel("pilots", { subPath: `${pilot.threadId}/docs` })
+                }
+                title={formatDocsPath(pilot.docsDir, docsRoot, pilot.docs)}
+                className="inline-flex items-center gap-1 whitespace-nowrap rounded px-1.5 py-0.5 text-[11px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground @md:px-2"
+              >
+                <Icon name="FileText" className="size-3 shrink-0" aria-hidden />
+                Docs
+              </button>
+            )}
             <button
               type="button"
-              onClick={() => setShowRolloverModal(true)}
-              title={`${formatTokenCount(contextUsage.usedTokens)} / ${formatTokenCount(contextUsage.modelContextWindow)} tokens used (${contextUsage.percent}%). Click to roll into a fresh session.`}
-              className={`inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11px] transition-colors ${
-                highContext
-                  ? "bg-amber-500/15 font-medium text-amber-700 hover:bg-amber-500/25 dark:text-amber-300"
-                  : "text-muted-foreground hover:bg-accent hover:text-foreground"
-              }`}
+              onClick={() => panel.toggleTab({ tab: PILOT_CREW_TAB_REF })}
+              className="whitespace-nowrap rounded px-1.5 py-0.5 text-[11px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground @md:px-2"
             >
-              <Icon name="RefreshCw" className="size-3" aria-hidden />
-              {contextUsage.percent}%
+              Crew ({pilot.crew.length})
             </button>
-          )}
-          {!contextUsage && (
-            <button
-              type="button"
-              onClick={() => setShowRolloverModal(true)}
-              title="Start a fresh session with updated Pilot Docs and active crew carried over"
-              className="inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
-            >
-              <Icon name="RefreshCw" className="size-3" aria-hidden />
-              Fresh
-            </button>
-          )}
-          {docsHref ? (
-            <a
-              href={docsHref}
-              title={`Open ${pilot.docs}/NOTES.md in BB Docs`}
-              className="inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
-            >
-              <Icon name="FileText" className="size-3" aria-hidden />
-              Docs
-            </a>
-          ) : (
-            <button
-              type="button"
-              onClick={() =>
-                navigate.toPluginPanel("pilots", { subPath: `${pilot.threadId}/docs` })
-              }
-              title={formatDocsPath(pilot.docsDir, docsRoot, pilot.docs)}
-              className="inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
-            >
-              <Icon name="FileText" className="size-3" aria-hidden />
-              Docs
-            </button>
-          )}
-          <button
-            type="button"
-            onClick={() => panel.toggleTab({ tab: PILOT_CREW_TAB_REF })}
-            className="rounded px-2 py-0.5 text-[11px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
-          >
-            Crew ({pilot.crew.length})
-          </button>
+          </div>
         </div>
       </div>
 
