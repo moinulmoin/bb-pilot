@@ -117,12 +117,14 @@ export const ROW_SETTLING = "has-[[data-row-action-busy]]:opacity-55";
  */
 export function RowAction({
   icon,
+  glyph,
   label,
   title,
   run,
   className = "",
 }: {
-  icon: string;
+  icon?: string;
+  glyph?: ReactNode;
   /** Accessible name; include the row's title so rows are distinguishable. */
   label: string;
   title: string;
@@ -160,8 +162,12 @@ export function RowAction({
     >
       {phase === "busy" ? (
         <Icon name="Spinner" className="size-3.5 animate-spin motion-reduce:animate-none" aria-hidden />
+      ) : phase === "done" ? (
+        <Icon name="Check" className="size-3.5" aria-hidden />
+      ) : glyph ? (
+        glyph
       ) : (
-        <Icon name={phase === "done" ? "Check" : icon} className="size-3.5" aria-hidden />
+        <Icon name={icon ?? "Check"} className="size-3.5" aria-hidden />
       )}
     </button>
   );

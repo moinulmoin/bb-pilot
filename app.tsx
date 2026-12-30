@@ -86,32 +86,41 @@ export default definePluginApp((app) => {
 
   app.slots.experimental_threadAction({
     id: "settle-crew-thread",
-    title: "Settle crew thread",
-    icon: "Archive",
-    group: experimental_THREAD_ACTION_GROUPS.lifecycle,
+    title: "Settle / Unsettle thread",
+    icon: "Check",
+    group: experimental_THREAD_ACTION_GROUPS.state,
     order: 20,
     useData() {
       const { state } = usePilotState();
       const rpc = useRpc<typeof rpcContract>();
-      const crewIds = new Set<string>();
+      const pilotIds = new Set<string>();
       for (const pilot of state?.pilots ?? []) {
-        for (const c of pilot.crew) {
-          crewIds.add(c.id);
-        }
+        pilotIds.add(pilot.threadId);
       }
-      return { crewIds, rpc };
+      const settledIds = new Set<string>(state?.settledThreadIds ?? []);
+      return { pilotIds, settledIds, rpc };
     },
     item({ thread, data }) {
-      if (thread.archivedAt !== null || !data.crewIds.has(thread.id)) return null;
+      if (thread.isHidden || thread.archivedAt !== null || data.pilotIds.has(thread.id)) {
+        return null;
+      }
+      const isSettled = data.settledIds.has(thread.id);
       return {
-        label: "Settle crew thread",
-        icon: "Archive",
+        label: isSettled ? "Unsettle thread" : "Settle thread",
+        icon: "Check",
         async run() {
           try {
-            await data.rpc.call("settleCrew", { threadId: thread.id });
-            toast.success("Crew thread settled");
+            if (isSettled) {
+              await data.rpc.call("unsettleCrew", { threadId: thread.id });
+              toast.success("Thread unsettled");
+            } else {
+              await data.rpc.call("settleCrew", { threadId: thread.id });
+              toast.success("Thread settled");
+            }
           } catch (err) {
-            toast.error(errorMessage(err, "Could not settle crew thread."));
+            toast.error(
+              errorMessage(err, isSettled ? "Could not unsettle thread." : "Could not settle thread."),
+            );
           }
         },
       };

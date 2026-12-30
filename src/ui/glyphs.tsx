@@ -173,6 +173,18 @@ const UI_GLYPHS = {
       <path d="M8 16H3v5" />
     </>
   ),
+  CheckCircle: (
+    <>
+      <circle cx="12" cy="12" r="9.5" />
+      <path d="m8.75 12.25 2.25 2.25 4.5-4.75" />
+    </>
+  ),
+  Undo: (
+    <>
+      <path d="M3 12a9 9 0 1 0 3-6.7L3 8" />
+      <path d="M3 3v5h5" />
+    </>
+  ),
 } satisfies Record<string, ReactNode>;
 
 export function UiGlyph({

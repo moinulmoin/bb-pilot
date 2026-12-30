@@ -41,6 +41,7 @@ const DOCS_VAULT_CACHE_TTL_MS = 30_000;
 
 const PILOT_INDEX_KV_KEY = "pilot-threads-v1";
 const PILOT_DRAFTS_KV_KEY = "pilot-drafts-v1";
+const SETTLED_THREADS_KV_KEY = "settled-threads-v1";
 /** Uploaded images get a key each: a kv value caps at 256 KB, too small for an index holding them. */
 const PILOT_ICON_KV_PREFIX = "pilot-icon-v1:";
 const MAX_OWNED_PROJECTS = 50;
@@ -314,6 +315,7 @@ const getStateOutputSchema = z.object({
   projects: z.array(projectSummarySchema),
   providers: z.array(providerSummarySchema),
   looseThreads: z.array(looseThreadSummarySchema),
+  settledThreadIds: z.array(z.string()),
   section: z
     .object({
       id: z.string(),
@@ -981,6 +983,9 @@ export default async function plugin(bb: BbPluginApi) {
 
   const pilotIndex = new Map<string, PilotRecord>();
   const draftIndex = new Map<string, DraftPilotRecord>();
+  // Settled thread IDs (threadId -> settledAt ms). Settled threads stay UNARCHIVED and alive
+  // in BB and auto-unsettle when they become active, fail, or need user attention.
+  const settledThreads = new Map<string, number>();
   // Cached crew digest per Pilot so synchronous bb.agents.configure can include live crew state.
   const crewDigestCache = new Map<string, CrewDigestRow[]>();
   // Pre-seeded digest keyed by docs slug during rollover so the brand-new session gets live crew immediately.
@@ -1008,6 +1013,26 @@ export default async function plugin(bb: BbPluginApi) {
     await bb.storage.kv.set(PILOT_DRAFTS_KV_KEY, snapshot);
   }
 
+  async function persistSettledThreads(): Promise<void> {
+    const snapshot: Record<string, number> = {};
+    for (const [threadId, settledAt] of settledThreads) {
+      snapshot[threadId] = settledAt;
+    }
+    await bb.storage.kv.set(SETTLED_THREADS_KV_KEY, snapshot);
+  }
+
+  function autoUnsettleIfNeeded(threadId: string, reason: string): boolean {
+    if (!settledThreads.delete(threadId)) return false;
+    void persistSettledThreads();
+    bb.realtime.publish("pilots:changed", { reason: `auto-unsettled:${reason}`, threadId });
+    return true;
+  }
+
+  function pruneSettledThread(threadId: string): void {
+    if (!settledThreads.delete(threadId)) return;
+    void persistSettledThreads();
+  }
+
   async function loadPilotIndex(): Promise<void> {
     const saved = await bb.storage.kv.get<
       Record<string, Partial<PilotRecord> & { drive?: unknown }>
@@ -1033,6 +1058,15 @@ export default async function plugin(bb: BbPluginApi) {
               ? rec.previousSessionIds.filter((id): id is string => typeof id === "string")
               : [],
           });
+        }
+      }
+    }
+
+    const savedSettled = await bb.storage.kv.get<Record<string, unknown>>(SETTLED_THREADS_KV_KEY);
+    if (savedSettled && typeof savedSettled === "object") {
+      for (const [threadId, ts] of Object.entries(savedSettled)) {
+        if (typeof threadId === "string" && threadId.length > 0 && typeof ts === "number") {
+          settledThreads.set(threadId, ts);
         }
       }
     }
@@ -1259,7 +1293,9 @@ export default async function plugin(bb: BbPluginApi) {
 
   async function warmCrewDigestForPilot(pilotThreadId: string): Promise<void> {
     try {
-      const crew = await listAllCrewThreads(pilotThreadId);
+      const crew = (await listAllCrewThreads(pilotThreadId)).filter(
+        (c) => !settledThreads.has(c.id),
+      );
       const attentionLabels = await resolveAttentionLabels(crew);
       crewDigestCache.set(
         pilotThreadId,
@@ -1360,6 +1396,7 @@ export default async function plugin(bb: BbPluginApi) {
   };
 
   bb.events.on("thread.active", ({ thread }) => {
+    autoUnsettleIfNeeded(thread.id, "active");
     if (pilotIndex.has(thread.id)) {
       void warmCrewDigestForPilot(thread.id);
     } else if (thread.parentThreadId && pilotIndex.has(thread.parentThreadId)) {
@@ -1368,10 +1405,17 @@ export default async function plugin(bb: BbPluginApi) {
     notifyIfRelevant(thread, "active", false);
   });
   bb.events.on("thread.idle", ({ thread }) => notifyIfRelevant(thread, "idle", false));
-  bb.events.on("thread.failed", ({ thread }) => notifyIfRelevant(thread, "failed"));
-  bb.events.on("thread.archived", ({ thread }) => notifyIfRelevant(thread, "archived"));
+  bb.events.on("thread.failed", ({ thread }) => {
+    autoUnsettleIfNeeded(thread.id, "failed");
+    notifyIfRelevant(thread, "failed");
+  });
+  bb.events.on("thread.archived", ({ thread }) => {
+    pruneSettledThread(thread.id);
+    notifyIfRelevant(thread, "archived");
+  });
   bb.events.on("thread.unarchived", ({ thread }) => notifyIfRelevant(thread, "unarchived"));
   bb.events.on("interaction.pending", ({ thread }) => {
+    autoUnsettleIfNeeded(thread.id, "interaction");
     if (
       pilotIndex.has(thread.id) ||
       (thread.parentThreadId && pilotIndex.has(thread.parentThreadId))
@@ -1389,6 +1433,7 @@ export default async function plugin(bb: BbPluginApi) {
     }
   });
   bb.events.on("turn.failed", ({ threadId }) => {
+    autoUnsettleIfNeeded(threadId, "turn-failed");
     if (pilotIndex.has(threadId)) {
       bb.realtime.publish("pilots:changed", { reason: "turn-failed", threadId });
       return;
@@ -1596,7 +1641,7 @@ export default async function plugin(bb: BbPluginApi) {
   async function settleCrewCore(threadId: string, force = false) {
     const thread = await bb.sdk.threads.get({ threadId });
     if (pilotIndex.has(thread.id)) {
-      throw new PluginCliError("Cannot settle a Pilot thread as crew. Use rollover or demote instead.", {
+      throw new PluginCliError("Cannot settle a Pilot thread. Use rollover or demote instead.", {
         code: "is_pilot",
       });
     }
@@ -1605,19 +1650,20 @@ export default async function plugin(bb: BbPluginApi) {
     if (!force) {
       if (isCrewBusyStatus(thread.status)) {
         throw new PluginCliError(
-          `Crew thread ${thread.title || threadId} is currently ${thread.status}. Wait for it to finish or pass --force.`,
+          `Thread ${thread.title || threadId} is currently ${thread.status}. Wait for it to finish or pass --force.`,
           { code: "crew_busy" },
         );
       }
       const interactions = await bb.sdk.threads.interactions.list({ threadId }).catch(() => []);
       if (interactions.some((i) => i.status === "pending") || thread.status === "error") {
         throw new PluginCliError(
-          `Crew thread ${thread.title || threadId} still needs attention. Resolve it or pass --force.`,
+          `Thread ${thread.title || threadId} still needs attention. Resolve it or pass --force.`,
           { code: "crew_needs_attention" },
         );
       }
     }
-    await bb.sdk.threads.archive({ threadId });
+    settledThreads.set(threadId, Date.now());
+    await persistSettledThreads();
     if (parentPilotThreadId) {
       void warmCrewDigestForPilot(parentPilotThreadId);
     }
@@ -1631,7 +1677,7 @@ export default async function plugin(bb: BbPluginApi) {
         code: "pilot_not_found",
       });
     }
-    const crew = await listAllCrewThreads(pilotThreadId);
+    const crew = (await listAllCrewThreads(pilotThreadId)).filter((c) => !settledThreads.has(c.id));
     const candidates: ThreadRow[] = [];
     let skippedCount = 0;
 
@@ -1647,20 +1693,15 @@ export default async function plugin(bb: BbPluginApi) {
     const toKeep = Math.min(keepRecent, candidates.length);
     const toSettle = candidates.slice(toKeep);
     const settledIds: string[] = [];
+    const now = Date.now();
 
     for (const c of toSettle) {
-      try {
-        await bb.sdk.threads.archive({ threadId: c.id });
-        settledIds.push(c.id);
-      } catch (err) {
-        skippedCount += 1;
-        bb.log.warn(
-          `Could not settle crew thread ${c.id}: ${err instanceof Error ? err.message : String(err)}`,
-        );
-      }
+      settledThreads.set(c.id, now);
+      settledIds.push(c.id);
     }
 
     if (settledIds.length > 0) {
+      await persistSettledThreads();
       void warmCrewDigestForPilot(pilotThreadId);
       bb.realtime.publish("pilots:changed", { reason: "settled-batch", threadId: pilotThreadId });
     }
@@ -1673,7 +1714,8 @@ export default async function plugin(bb: BbPluginApi) {
   }
 
   async function unsettleCrewCore(threadId: string) {
-    await bb.sdk.threads.unarchive({ threadId });
+    settledThreads.delete(threadId);
+    await persistSettledThreads();
     const thread = await bb.sdk.threads.get({ threadId }).catch(() => null);
     if (thread?.parentThreadId && pilotIndex.has(thread.parentThreadId)) {
       void warmCrewDigestForPilot(thread.parentThreadId);
@@ -1684,14 +1726,13 @@ export default async function plugin(bb: BbPluginApi) {
 
   async function listSettledCrewCore(pilotThreadId: string, limit = 50) {
     await refreshProjects();
-    const settled = await bb.sdk.threads.list({
-      parentThreadId: pilotThreadId,
-      archived: true,
-      limit,
-    });
-    const sorted = [...settled].sort((a, b) => b.updatedAt - a.updatedAt);
+    const allLiveCrew = await listAllCrewThreads(pilotThreadId);
+    const settled = allLiveCrew
+      .filter((c) => settledThreads.has(c.id))
+      .sort((a, b) => (settledThreads.get(b.id) ?? b.updatedAt) - (settledThreads.get(a.id) ?? a.updatedAt))
+      .slice(0, limit);
     return {
-      crew: sorted.map((c) => ({
+      crew: settled.map((c) => ({
         id: c.id,
         title: c.title,
         status: c.status,
@@ -2378,7 +2419,8 @@ export default async function plugin(bb: BbPluginApi) {
     const defaultProject = rec.defaultProjectId ? projectCache.get(rec.defaultProjectId) : undefined;
     const pilotPending = Boolean(thread.hasPendingInteraction);
     const pilotNeedsAttention = pilotPending || thread.status === "error";
-    const crewSummaries = [...crew]
+    const crewSummaries = crew
+      .filter((c) => !settledThreads.has(c.id))
       .sort((a, b) => b.updatedAt - a.updatedAt)
       .map((c) => {
         const hasPending = Boolean(c.hasPendingInteraction);
@@ -2975,6 +3017,7 @@ export default async function plugin(bb: BbPluginApi) {
       projects: projectSummaries,
       providers: providerSummaries,
       looseThreads,
+      settledThreadIds: [...settledThreads.keys()],
       section,
       docsVault,
       settings: {
@@ -3645,7 +3688,7 @@ export default async function plugin(bb: BbPluginApi) {
         }),
 
         settle: cliCommand({
-          summary: "Settle (archive out of active lists) finished crew threads",
+          summary: "Settle finished threads out of active lists (keeps them unarchived and alive; auto-wakes on activity)",
           options: {
             thread: {
               type: "string",

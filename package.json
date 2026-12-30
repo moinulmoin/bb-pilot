@@ -1,6 +1,6 @@
 {
   "name": "bb-pilot",
-  "version": "0.7.1",
+  "version": "0.7.2",
   "description": "Always-on project leads for bb — delegate to crew threads across any agent, watch them live in side-panel tabs, and keep Markdown docs outside git.",
   "license": "MIT",
   "homepage": "https://github.com/moinulmoin/bb-pilot#readme",

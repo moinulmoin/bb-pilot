@@ -83,14 +83,14 @@ function SettleAllButton({
       type="button"
       disabled={settling}
       onClick={onClick}
-      title="Archive finished idle crew threads out of active lists"
+      title="Settle finished idle crew threads (stays alive, auto-wakes on activity)"
       className={`inline-flex h-6 items-center gap-1.5 rounded-md px-1.5 text-[11px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:pointer-events-none disabled:opacity-60 ${ROW_FOCUS}`}
     >
-      <Icon
-        name={settling ? "Spinner" : "Archive"}
-        className={`size-3.5 shrink-0 ${settling ? "animate-spin motion-reduce:animate-none" : ""}`}
-        aria-hidden
-      />
+      {settling ? (
+        <Icon name="Spinner" className="size-3.5 shrink-0 animate-spin motion-reduce:animate-none" aria-hidden />
+      ) : (
+        <UiGlyph name="CheckCircle" className="size-3.5 shrink-0" />
+      )}
       {settling ? "Settling…" : children}
     </button>
   );
@@ -975,9 +975,9 @@ export function PilotCrewTab({ threadId }: ExperimentalThreadTabProps) {
 
         {canSettle && (
           <RowAction
-            icon="Archive"
+            glyph={<UiGlyph name="CheckCircle" className="size-3.5" />}
             label={`Settle ${label}`}
-            title="Settle (archive out of active lists)"
+            title="Settle (keeps thread alive; auto-wakes on new activity)"
             run={() => settleOne(c.id)}
             className="scale-90 opacity-0 group-focus-within/crew:scale-100 group-focus-within/crew:opacity-100 group-hover/crew:scale-100 group-hover/crew:opacity-100 data-[row-action-busy]:scale-100 data-[row-action-busy]:opacity-100 [@media(hover:none)]:scale-100 [@media(hover:none)]:opacity-100"
           />
@@ -1101,7 +1101,7 @@ export function PilotCrewTab({ threadId }: ExperimentalThreadTabProps) {
       <div className="space-y-1 border-t border-border pt-2">
         <section>
           <DisclosureHeader
-            leading={<Icon name="Archive" className="size-3.5" aria-hidden />}
+            leading={<UiGlyph name="CheckCircle" className="size-3.5" />}
             label="Settled crew"
             count={
               settledCrew && settledCrew.length > 0
@@ -1150,9 +1150,9 @@ export function PilotCrewTab({ threadId }: ExperimentalThreadTabProps) {
                         </span>
                       </button>
                       <RowAction
-                        icon="ArchiveRestore"
-                        label={`Restore ${label}`}
-                        title="Restore to active crew"
+                        glyph={<UiGlyph name="Undo" className="size-3.5" />}
+                        label={`Unsettle ${label}`}
+                        title="Unsettle back to active crew"
                         run={() => restoreOne(c.id)}
                       />
                     </div>

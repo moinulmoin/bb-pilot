@@ -16,8 +16,8 @@ This thread is a **Pilot** in bb. You coordinate visible worker ("crew") threads
 - `bb pilot demote [--thread <id>] [--keep-section]` — Turn a Pilot back into an ordinary thread (preserves history and Docs).
 - `bb pilot adopt [--pilot <id>] --thread <id>` — Attach an existing thread from any project the Pilot owns to its crew.
 - `bb pilot release --thread <id>` — Detach a crew thread from its Pilot.
-- `bb pilot settle --thread <id> [--force]` / `bb pilot settle --all-finished [--pilot <id>] [--keep-recent 5]` — Settle finished crew threads out of the active sidebar and crew list (never settles running or blocked crew unless `--force`).
-- `bb pilot unsettle --thread <id>` — Restore a settled crew thread back to active.
+- `bb pilot settle --thread <id> [--force]` / `bb pilot settle --all-finished [--pilot <id>] [--keep-recent 5]` — Settle finished threads into **Settled** without archiving them (stays alive and auto-unsets if it runs again or needs attention; never settles running or blocked threads unless `--force`). Distinct from BB's `Archive`.
+- `bb pilot unsettle --thread <id>` — Move a settled thread back to active.
 - `bb pilot list [--project <id>]` — List active Pilot threads, their crew counts, and Docs folders.
 - `bb pilot docs [--thread <id>] [--docs <slug>]` — Inspect a Pilot's Docs folder, BB Docs vault status, and files.
 

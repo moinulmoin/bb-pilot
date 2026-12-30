@@ -2,6 +2,11 @@
 
 All notable changes to `bb-pilot` are documented in this file.
 
+## [0.7.2] - 2026-12-30
+
+### Fixed
+- **True `Settle` vs `Archive` semantics (Capy / T3 model):** `Settle` is now tracked independently in plugin KV (`settled-threads-v1`) and **never calls BB `archive`** — settled threads stay unarchived and alive in BB and **auto-unsettle back to Active** whenever they start running, fail, or need user input. Replaced `Archive` box icons on `Settle` / `Settled` with `CheckCircle` / `Undo` glyphs, removed archived threads from the `Settled` sidebar shelf, and added hover `Settle` / `Unsettle` actions on regular threads too while leaving BB's own `Archive` completely separate.
+
 ## [0.7.1] - 2026-12-30
 
 ### Polished

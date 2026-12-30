@@ -35,8 +35,6 @@ import {
 } from "./shared.js";
 import { TOP_RECENT_CREW_LIMIT, isCrewRunning, partitionCrew } from "./thread.js";
 
-const SETTLED_LIMIT = 40;
-
 /**
  * bb's own "New thread" button repeats the "+" beside Threads. The rule lives only as long as
  * this list is mounted; the keyboard shortcut does not depend on the button.
@@ -99,18 +97,23 @@ function StandardThreadRow({
   activeThreadId,
   onNavigate,
   muted = false,
+  onSettle,
+  onUnsettle,
 }: {
   thread: PluginSidebarThread;
   activeThreadId: string | null;
   onNavigate: () => void;
   /** Settled rows sit quieter than live ones. */
   muted?: boolean;
+  onSettle?: (threadId: string) => Promise<boolean>;
+  onUnsettle?: (threadId: string) => Promise<boolean>;
 }) {
   const navigate = useBbNavigate();
   const { splitProps } = useSidebarThreadSplit(thread.id);
   const isActive = activeThreadId === thread.id;
   const attention = isAttentionThread(thread);
   const busy = isBusyThread(thread);
+  const canSettle = Boolean(onSettle && !busy && !attention);
 
   const handleClick = (e: MouseEvent<HTMLAnchorElement>) => {
     if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
@@ -121,47 +124,70 @@ function StandardThreadRow({
 
   return (
     <ThreadActionsContextMenu thread={thread}>
-      <a
-        href={thread.href}
+      <div
         data-sidebar-thread-id={thread.id}
-        onClick={handleClick}
-        aria-current={isActive ? "page" : undefined}
-        {...splitProps}
-        className={`group flex min-h-(--bb-sidebar-row-height) min-w-0 items-center gap-2 rounded-md px-2 py-1 text-left transition-colors ${ROW_FOCUS} ${rowTone(
+        className={`group/thread flex min-h-(--bb-sidebar-row-height) min-w-0 items-center gap-1 rounded-md pr-1 transition-[background-color,opacity] duration-150 ${ROW_SETTLING} ${rowTone(
           isActive,
         )} ${isActive ? "font-medium" : muted ? "opacity-75 hover:opacity-100" : ""}`}
       >
-        <span className="flex size-4 shrink-0 items-center justify-center">
-          {attention ? (
-            <AttentionDot />
-          ) : busy ? (
-            <StatusDot status="running" />
-          ) : thread.isUnread ? (
-            <span className="size-1.5 rounded-full bg-primary" aria-hidden="true" />
-          ) : (
-            <span className="size-1.5 rounded-full bg-muted-foreground/30" aria-hidden="true" />
-          )}
-        </span>
-        <div className="min-w-0 flex-1">
-          <div className="flex items-center justify-between gap-2">
-            <span
-              className={`truncate text-[13px] leading-snug ${
-                thread.isUnread && !isActive ? "font-semibold text-foreground" : ""
-              }`}
-            >
-              {thread.displayTitle}
-            </span>
-            {thread.isPinned && (
-              <Icon
-                name="Pin"
-                className="size-3 shrink-0 text-muted-foreground/70"
-                aria-hidden
-              />
+        <a
+          href={thread.href}
+          onClick={handleClick}
+          aria-current={isActive ? "page" : undefined}
+          {...splitProps}
+          className={`flex min-w-0 flex-1 items-center gap-2 rounded-md py-1 pl-2 text-left ${ROW_FOCUS}`}
+        >
+          <span className="flex size-4 shrink-0 items-center justify-center">
+            {attention ? (
+              <AttentionDot />
+            ) : busy ? (
+              <StatusDot status="running" />
+            ) : thread.isUnread ? (
+              <span className="size-1.5 rounded-full bg-primary" aria-hidden="true" />
+            ) : (
+              <span className="size-1.5 rounded-full bg-muted-foreground/30" aria-hidden="true" />
             )}
+          </span>
+          <div className="min-w-0 flex-1">
+            <div className="flex items-center justify-between gap-2">
+              <span
+                className={`truncate text-[13px] leading-snug ${
+                  thread.isUnread && !isActive ? "font-semibold text-foreground" : ""
+                }`}
+              >
+                {thread.displayTitle}
+              </span>
+              {thread.isPinned && (
+                <Icon
+                  name="Pin"
+                  className="size-3 shrink-0 text-muted-foreground/70"
+                  aria-hidden
+                />
+              )}
+            </div>
+            <ThreadRowMetadata thread={thread} />
           </div>
-          <ThreadRowMetadata thread={thread} />
-        </div>
-      </a>
+        </a>
+
+        {canSettle && onSettle && (
+          <RowAction
+            glyph={<UiGlyph name="CheckCircle" className="size-3.5" />}
+            label={`Settle ${thread.displayTitle}`}
+            title="Settle thread (stays alive, wakes on new activity)"
+            run={() => onSettle(thread.id)}
+            className="scale-90 opacity-0 group-focus-within/thread:scale-100 group-focus-within/thread:opacity-100 group-hover/thread:scale-100 group-hover/thread:opacity-100 data-[row-action-busy]:scale-100 data-[row-action-busy]:opacity-100 [@media(hover:none)]:scale-100 [@media(hover:none)]:opacity-100"
+          />
+        )}
+        {onUnsettle && (
+          <RowAction
+            glyph={<UiGlyph name="Undo" className="size-3.5" />}
+            label={`Unsettle ${thread.displayTitle}`}
+            title="Move back to active Threads"
+            run={() => onUnsettle(thread.id)}
+            className="scale-90 opacity-0 group-focus-within/thread:scale-100 group-focus-within/thread:opacity-100 group-hover/thread:scale-100 group-hover/thread:opacity-100 data-[row-action-busy]:scale-100 data-[row-action-busy]:opacity-100 [@media(hover:none)]:scale-100 [@media(hover:none)]:opacity-100"
+          />
+        )}
+      </div>
     </ThreadActionsContextMenu>
   );
 }
@@ -260,9 +286,9 @@ function PilotListItem({
                 {formatCompactTime(c.updatedAt)}
               </span>
               <RowAction
-                icon="Archive"
+                glyph={<UiGlyph name="CheckCircle" className="size-3.5" />}
                 label={`Settle ${label}`}
-                title="Settle crew thread"
+                title="Settle crew thread (stays alive, wakes on activity)"
                 run={() => settle(c.id)}
                 className="scale-90 opacity-0 group-focus-within/crew:scale-100 group-focus-within/crew:opacity-100 group-hover/crew:scale-100 group-hover/crew:opacity-100 data-[row-action-busy]:scale-100 data-[row-action-busy]:opacity-100 [@media(hover:none)]:scale-100 [@media(hover:none)]:opacity-100"
               />
@@ -384,6 +410,7 @@ export function PilotsThreadList({
   activeThreadId,
   onNavigate,
 }: PluginThreadListProps) {
+  const rpc = useRpc<typeof rpcContract>();
   const navigate = useBbNavigate();
   const { state: pilotState } = usePilotState();
 
@@ -395,47 +422,73 @@ export function PilotsThreadList({
     experimental_lifecycles: ["active"],
   });
 
-  const archivedList = useSidebarThreads({
-    experimental_lifecycles: ["archived"],
-    experimental_enabled: settledOpen,
-    limit: SETTLED_LIMIT,
-  });
-
   const pilots = useMemo(() => sortPilots(pilotState?.pilots ?? []), [pilotState]);
+  const settledIdSet = useMemo(
+    () => new Set(pilotState?.settledThreadIds ?? []),
+    [pilotState?.settledThreadIds],
+  );
 
-  const ownedThreadIds = useMemo(() => {
+  const pilotThreadIds = useMemo(() => {
     const ids = new Set<string>();
-    for (const pilot of pilots) {
-      ids.add(pilot.threadId);
-      for (const c of pilot.crew) ids.add(c.id);
-    }
+    for (const pilot of pilots) ids.add(pilot.threadId);
     return ids;
   }, [pilots]);
 
-  const { pinnedThreads, activeThreads, workingThreads } = useMemo(() => {
+  const { pinnedThreads, activeThreads, workingThreads, settledThreads } = useMemo(() => {
     const pinned: PluginSidebarThread[] = [];
     const active: PluginSidebarThread[] = [];
     const working: PluginSidebarThread[] = [];
+    const settled: PluginSidebarThread[] = [];
 
     for (const thread of activeList.threads) {
       if (thread.isHidden || thread.isArchived) continue;
-      if (ownedThreadIds.has(thread.id)) continue;
-      if (thread.parentThreadId && ownedThreadIds.has(thread.parentThreadId)) continue;
+      if (pilotThreadIds.has(thread.id)) continue;
+      if (thread.parentThreadId && pilotThreadIds.has(thread.parentThreadId)) continue;
 
       if (thread.isPinned) {
         pinned.push(thread);
       } else if (isBusyThread(thread) && !isAttentionThread(thread)) {
         working.push(thread);
+      } else if (settledIdSet.has(thread.id) && !isAttentionThread(thread)) {
+        settled.push(thread);
       } else {
         active.push(thread);
       }
     }
-    return { pinnedThreads: pinned, activeThreads: active, workingThreads: working };
-  }, [activeList.threads, ownedThreadIds]);
+    return {
+      pinnedThreads: pinned,
+      activeThreads: active,
+      workingThreads: working,
+      settledThreads: settled,
+    };
+  }, [activeList.threads, pilotThreadIds, settledIdSet]);
 
-  const settledThreads = useMemo(
-    () => archivedList.threads.filter((t) => !t.isHidden && t.isArchived),
-    [archivedList.threads],
+  const settleThread = useCallback(
+    async (threadId: string): Promise<boolean> => {
+      try {
+        await rpc.call("settleCrew", { threadId });
+        toast.success("Thread settled");
+        return true;
+      } catch (err) {
+        toast.error(errorMessage(err, "Could not settle thread."));
+        return false;
+      }
+    },
+    [rpc],
+  );
+
+  const unsettleThread = useCallback(
+    async (threadId: string): Promise<boolean> => {
+      try {
+        await rpc.call("unsettleCrew", { threadId });
+        toast.success("Thread moved back to active");
+        return true;
+      } catch (err) {
+        toast.error(errorMessage(err, "Could not unsettle thread."));
+        return false;
+      }
+    },
+    [rpc],
   );
 
   const togglePilot = useCallback((pilotId: string) => {
@@ -529,12 +582,14 @@ export function PilotsThreadList({
               thread={t}
               activeThreadId={activeThreadId}
               onNavigate={onNavigate}
+              onSettle={settleThread}
             />
           ))
         )}
       </section>
 
-      {/* Quiet shelves (T3 calm triage): Working, then lazy-loaded Settled */}
+      {/* Quiet shelves (Capy/T3 calm triage): Working, then Settled (unarchived, stays live) */}
+      {(workingThreads.length > 0 || settledThreads.length > 0) && (
       <div className="space-y-0.5 border-t border-sidebar-border pt-2">
         {workingThreads.length > 0 && (
           <section>
@@ -561,42 +616,34 @@ export function PilotsThreadList({
           </section>
         )}
 
-        <section>
-          <DisclosureHeader
-            leading={<Icon name="Archive" className="size-3.5" aria-hidden />}
-            label="Settled"
-            count={
-              settledThreads.length === 0
-                ? undefined
-                : archivedList.threads.length >= SETTLED_LIMIT
-                  ? `${settledThreads.length}+`
-                  : settledThreads.length
-            }
-            open={settledOpen}
-            onToggle={() => setSettledOpen((v) => !v)}
-            className="h-7 px-2 text-[11px]"
-          />
-          <Collapse open={settledOpen}>
-            <div className="space-y-0.5 pt-0.5">
-              {settledThreads.length === 0 ? (
-                <p className="px-2 py-1 text-xs text-muted-foreground">
-                  {archivedList.status === "loading" ? "Loading…" : "No settled threads"}
-                </p>
-              ) : (
-                settledThreads.map((t) => (
+        {settledThreads.length > 0 && (
+          <section>
+            <DisclosureHeader
+              leading={<UiGlyph name="CheckCircle" className="size-3.5" />}
+              label="Settled"
+              count={settledThreads.length}
+              open={settledOpen}
+              onToggle={() => setSettledOpen((v) => !v)}
+              className="h-7 px-2 text-[11px]"
+            />
+            <Collapse open={settledOpen}>
+              <div className="space-y-0.5 pt-0.5">
+                {settledThreads.map((t) => (
                   <StandardThreadRow
                     key={t.id}
                     thread={t}
                     activeThreadId={activeThreadId}
                     onNavigate={onNavigate}
                     muted
+                    onUnsettle={unsettleThread}
                   />
-                ))
-              )}
-            </div>
-          </Collapse>
-        </section>
+                ))}
+              </div>
+            </Collapse>
+          </section>
+        )}
       </div>
+      )}
     </div>
   );
 }
