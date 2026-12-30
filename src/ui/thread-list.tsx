@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState, type MouseEvent, type ReactNode } from "react";
+import { memo, useCallback, useMemo, useState, type MouseEvent, type ReactNode } from "react";
 import {
   experimental_ThreadActionsContextMenu as ThreadActionsContextMenu,
   experimental_ThreadRowMetadata as ThreadRowMetadata,
@@ -28,6 +28,7 @@ import {
   StatusDot,
   errorMessage,
   formatCompactTime,
+  getPilotPanel,
   openCrewSideTab,
   openPilotModal,
   sortPilots,
@@ -92,16 +93,17 @@ function isAttentionThread(thread: PluginSidebarThread): boolean {
   );
 }
 
-function StandardThreadRow({
+/** Memoized: bb keeps each thread object's identity, so only rows whose thread changed re-render. */
+const StandardThreadRow = memo(function StandardThreadRow({
   thread,
-  activeThreadId,
+  isActive,
   onNavigate,
   muted = false,
   onSettle,
   onUnsettle,
 }: {
   thread: PluginSidebarThread;
-  activeThreadId: string | null;
+  isActive: boolean;
   onNavigate: () => void;
   /** Settled rows sit quieter than live ones. */
   muted?: boolean;
@@ -110,7 +112,6 @@ function StandardThreadRow({
 }) {
   const navigate = useBbNavigate();
   const { splitProps } = useSidebarThreadSplit(thread.id);
-  const isActive = activeThreadId === thread.id;
   const attention = isAttentionThread(thread);
   const busy = isBusyThread(thread);
   const canSettle = Boolean(onSettle && !busy && !attention);
@@ -190,7 +191,7 @@ function StandardThreadRow({
       </div>
     </ThreadActionsContextMenu>
   );
-}
+});
 
 function PilotListItem({
   pilot,
@@ -261,7 +262,7 @@ function PilotListItem({
                 !e.shiftKey &&
                 !e.altKey
               ) {
-                openCrewSideTab(panel, navigate, c.id, label);
+                openCrewSideTab(getPilotPanel(pilot.threadId) ?? panel, navigate, c.id, label);
                 onNavigate();
                 return;
               }
@@ -412,7 +413,9 @@ export function PilotsThreadList({
 }: PluginThreadListProps) {
   const rpc = useRpc<typeof rpcContract>();
   const navigate = useBbNavigate();
-  const { state: pilotState } = usePilotState();
+  const { state: pilotState, error: pilotError, refresh: refreshPilots } = usePilotState();
+  // Until the Pilots are known, crew can't be told apart from ordinary threads.
+  const loading = pilotState === null && pilotError === null;
 
   const [expandedPilots, setExpandedPilots] = useState<ReadonlySet<string>>(() => new Set());
   const [workingOpen, setWorkingOpen] = useState(false);
@@ -520,7 +523,17 @@ export function PilotsThreadList({
           </button>
         </SectionHeading>
 
-        {pilots.length === 0 ? (
+        {loading ? (
+          <div className="mx-2 h-6 animate-pulse rounded-md bg-sidebar-accent/60 motion-reduce:animate-none" />
+        ) : pilotState === null ? (
+          <button
+            type="button"
+            onClick={() => void refreshPilots()}
+            className={`w-full rounded-md px-2 py-1 text-left text-xs text-muted-foreground transition-colors hover:bg-sidebar-accent/60 hover:text-foreground ${ROW_FOCUS}`}
+          >
+            Could not load Pilots. Try again
+          </button>
+        ) : pilots.length === 0 ? (
           <button
             type="button"
             onClick={() => openPilotModal("create")}
@@ -544,14 +557,14 @@ export function PilotsThreadList({
       </section>
 
       {/* Pinned threads */}
-      {pinnedThreads.length > 0 && (
+      {!loading && pinnedThreads.length > 0 && (
         <section className="space-y-0.5">
           <SectionHeading>Pinned</SectionHeading>
           {pinnedThreads.map((t) => (
             <StandardThreadRow
               key={t.id}
               thread={t}
-              activeThreadId={activeThreadId}
+              isActive={activeThreadId === t.id}
               onNavigate={onNavigate}
             />
           ))}
@@ -573,14 +586,14 @@ export function PilotsThreadList({
         >
           Threads
         </SectionHeading>
-        {activeThreads.length === 0 ? (
+        {loading ? null : activeThreads.length === 0 ? (
           <p className="px-2 py-1 text-xs text-muted-foreground">No active threads</p>
         ) : (
           activeThreads.map((t) => (
             <StandardThreadRow
               key={t.id}
               thread={t}
-              activeThreadId={activeThreadId}
+              isActive={activeThreadId === t.id}
               onNavigate={onNavigate}
               onSettle={settleThread}
             />
@@ -589,7 +602,7 @@ export function PilotsThreadList({
       </section>
 
       {/* Quiet shelves (Capy/T3 calm triage): Working, then Settled (unarchived, stays live) */}
-      {(workingThreads.length > 0 || settledThreads.length > 0) && (
+      {!loading && (workingThreads.length > 0 || settledThreads.length > 0) && (
       <div className="space-y-0.5 border-t border-sidebar-border pt-2">
         {workingThreads.length > 0 && (
           <section>
@@ -607,7 +620,7 @@ export function PilotsThreadList({
                   <StandardThreadRow
                     key={t.id}
                     thread={t}
-                    activeThreadId={activeThreadId}
+                    isActive={activeThreadId === t.id}
                     onNavigate={onNavigate}
                   />
                 ))}
@@ -632,7 +645,7 @@ export function PilotsThreadList({
                   <StandardThreadRow
                     key={t.id}
                     thread={t}
-                    activeThreadId={activeThreadId}
+                    isActive={activeThreadId === t.id}
                     onNavigate={onNavigate}
                     muted
                     onUnsettle={unsettleThread}

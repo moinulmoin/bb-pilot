@@ -835,6 +835,13 @@ export default async function plugin(bb: BbPluginApi) {
         "Pin Pilot threads automatically. Off by default when using a dedicated sidebar section.",
       default: false,
     },
+    quietFeed: {
+      type: "boolean",
+      label: "Quiet crew updates in Pilot chats",
+      description:
+        "Show routine crew updates as one faint line you can expand. Failures and requests for you stay prominent.",
+      default: true,
+    },
     defaultProvider: {
       type: "string",
       label: "Default Pilot provider",

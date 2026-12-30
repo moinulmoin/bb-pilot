@@ -920,7 +920,7 @@ function DocsTab({
   const [skillDrafts, setSkillDrafts] = useState<
     Record<string, { text: string; baseHash: string | undefined }>
   >({});
-  const [loadingSkill, setLoadingSkill] = useState(false);
+  const loadingSkill = selected.kind === "skill" && skillContents[selected.name] === undefined;
   const [creatingSkill, setCreatingSkill] = useState(false);
   const [newSkillName, setNewSkillName] = useState("");
   const [confirmDeleteSkill, setConfirmDeleteSkill] = useState(false);
@@ -1006,19 +1006,20 @@ function DocsTab({
   }, [load]);
 
   const openSkill = useCallback(
-    async (name: string, force = false) => {
+    async (name: string) => {
       setSelected({ kind: "skill", name });
       setConfirmDeleteSkill(false);
-      if (!force && skillContents[name] !== undefined) return;
-      setLoadingSkill(true);
+      if (skillContents[name] !== undefined) return;
       try {
         const res = await rpc.call("getSkillFile", { threadId: pilot.threadId, name });
         setSkillContents((prev) => ({ ...prev, [res.name]: res.content }));
         setSkillHashes((prev) => ({ ...prev, [res.name]: res.hash }));
       } catch (err) {
         toast.error(errorMessage(err, `Could not read skill ${name}.`));
-      } finally {
-        setLoadingSkill(false);
+        // Leave the unread skill, so an empty editor can never be saved over it.
+        setSelected((prev) =>
+          prev.kind === "skill" && prev.name === name ? { kind: "doc", file: "PILOT.md" } : prev,
+        );
       }
     },
     [rpc, pilot.threadId, skillContents],

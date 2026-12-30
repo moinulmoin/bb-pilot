@@ -148,6 +148,26 @@ function findOpenCrewTab(panel: ExperimentalPanelController, childId: string) {
   return { state, existing };
 }
 
+/**
+ * Side panel controllers of the Pilot panes on screen, by thread id. A controller only opens tabs on
+ * the surface its component renders in, so the sidebar and the app overlay must borrow the pane's.
+ */
+const pilotPanels = new Map<string, ExperimentalPanelController>();
+
+export function registerPilotPanel(
+  threadId: string,
+  panel: ExperimentalPanelController,
+): () => void {
+  pilotPanels.set(threadId, panel);
+  return () => {
+    if (pilotPanels.get(threadId) === panel) pilotPanels.delete(threadId);
+  };
+}
+
+export function getPilotPanel(threadId: string | null): ExperimentalPanelController | undefined {
+  return threadId ? pilotPanels.get(threadId) : undefined;
+}
+
 /** Opens or focuses a crew thread in the right side panel; falls back to split pane if unavailable. */
 export function openCrewSideTab(
   panel: ExperimentalPanelController,

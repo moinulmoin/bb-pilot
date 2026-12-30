@@ -63,7 +63,7 @@ bb plugin install https://github.com/moinulmoin/bb-pilot
 Or pin a release tag:
 
 ```sh
-bb plugin install git:https://github.com/moinulmoin/bb-pilot.git@v0.7.2
+bb plugin install git:https://github.com/moinulmoin/bb-pilot.git@v0.8.0
 ```
 
 To update later:
@@ -165,6 +165,7 @@ Configure global defaults in **Settings → Plugins → Pilot** (or via `bb plug
 | `docsVaultName` | `pilots` | Default vault name created when connecting your Pilot Docs directory to BB Docs. |
 | `sectionName` | `Pilots` | Native bb sidebar section name above `Threads` (blank disables). |
 | `autoPin` | `false` | Auto-pin newly created/promoted Pilots (off by default when using a section). |
+| `quietFeed` | `true` | Show routine crew updates in Pilot chats as one faint, expandable line. Failures and requests for you stay prominent. |
 | `defaultProvider` | `""` | Optional default provider ID (blank uses bb's project default). |
 | `defaultModel` | `""` | Optional default model ID. |
 | `defaultReasoningLevel` | `""` | Optional default reasoning level. |

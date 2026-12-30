@@ -18,6 +18,7 @@ import {
   PilotLiveBannerAction,
   PilotLiveBannerDetails,
   PilotLiveBannerSummary,
+  PilotPanelBridge,
   useCrewChatPresentation,
   useIsCrewPanelSurface,
   useIsPilotThread,
@@ -152,6 +153,11 @@ export default definePluginApp((app) => {
     group: experimental_THREAD_INFO_SECTION_GROUPS.related,
     order: 10,
     component: PilotContextCardSection,
+  });
+
+  app.slots.experimental_threadHeaderRow({
+    id: "pilot-panel-bridge",
+    component: PilotPanelBridge,
   });
 
   app.slots.experimental_tab({

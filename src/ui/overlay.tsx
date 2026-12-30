@@ -7,6 +7,7 @@ import {
 import { CreatePilotForm, ModalStateLoader, PromoteThreadForm } from "./modals.js";
 import {
   PILOT_MODAL_EVENTS,
+  getPilotPanel,
   openCrewSideTab,
   openPilotModal,
   takePendingModal,
@@ -40,11 +41,10 @@ function useSectionCreateButton(sectionName: string): void {
     const isRelabelled = (el: Element) =>
       el.hasAttribute(CREATE_BUTTON_ATTR) && el.getAttribute("aria-label") === CREATE_BUTTON_LABEL;
 
-    const rewriteTooltipNode = (root: Node) => {
-      if (!(root instanceof Element)) return;
-      const targets = root.matches(TOOLTIP_SELECTOR)
+    const rewriteTooltips = (root: Element) => {
+      const targets = root.closest(TOOLTIP_SELECTOR)
         ? [root]
-        : Array.from(root.querySelectorAll(TOOLTIP_SELECTOR));
+        : root.querySelectorAll(TOOLTIP_SELECTOR);
       for (const target of targets) {
         const walker = document.createTreeWalker(target, NodeFilter.SHOW_TEXT);
         let textNode = walker.nextNode();
@@ -73,20 +73,23 @@ function useSectionCreateButton(sectionName: string): void {
           tagged.delete(el);
         }
       }
-      rewriteTooltipNode(document.body);
     };
 
+    // Streaming chats add nodes constantly, so only look inside what changed.
     let frame = 0;
     const observer = new MutationObserver((records) => {
       let needsSweep = false;
       for (const r of records) {
         if (r.type === "attributes") {
-          needsSweep = true;
-        } else if (r.addedNodes.length > 0) {
-          needsSweep = true;
-          for (const added of r.addedNodes) {
-            rewriteTooltipNode(added);
-          }
+          needsSweep ||= (r.target as Element).matches(selector);
+          continue;
+        }
+        for (const added of r.addedNodes) {
+          const root = added instanceof Element ? added : added.parentElement;
+          if (!root) continue;
+          rewriteTooltips(root);
+          needsSweep ||=
+            added === root && (root.matches(selector) || root.querySelector(selector) !== null);
         }
       }
       if (!needsSweep || frame) return;
@@ -106,6 +109,7 @@ function useSectionCreateButton(sectionName: string): void {
     };
 
     sweep();
+    rewriteTooltips(document.body);
     observer.observe(document.body, {
       childList: true,
       subtree: true,
@@ -131,17 +135,65 @@ function useSectionCreateButton(sectionName: string): void {
 
 const THREAD_PATH_RE = /\/threads\/([^/?#]+)/u;
 
-function activeThreadIdFromLocation(): string | null {
-  const match = THREAD_PATH_RE.exec(window.location.pathname);
+function threadIdFromPath(pathname: string): string | null {
+  const match = THREAD_PATH_RE.exec(pathname);
   return match?.[1] ? decodeURIComponent(match[1]) : null;
 }
 
+/** The thread a link or mention chip inside a chat timeline points at, and the chat it sits in. */
+function timelineThreadLink(
+  target: Element,
+): { threadId: string; title: string; chatThreadId: string } | null {
+  const link = target.closest<HTMLAnchorElement>("a[href]");
+  const row = link?.closest("[data-timeline-row-id]");
+  if (!link || !row || link.origin !== window.location.origin) return null;
+  const threadId = threadIdFromPath(link.pathname);
+  if (!threadId) return null;
+  // Row ids are "<threadId>:<item>".
+  const chatThreadId = row.getAttribute("data-timeline-row-id")!.split(":", 1)[0]!;
+  return { threadId, title: link.textContent?.trim() ?? "", chatThreadId };
+}
+
 /**
- * When viewing a Pilot thread, plain-clicking one of its crew rows in BB's native sidebar
- * opens that crew thread beside the Pilot in the right side panel instead of replacing the
- * Pilot conversation. Cmd/Ctrl/Shift/Alt+click still opens normally.
+ * bb's icons for routine crew traffic: finished, sent to, message from. Failed, interrupted,
+ * needs-attention and batch rows use other icons and keep their normal weight.
  */
-function useSidebarCrewRightPanelRedirect(): void {
+const QUIET_ROW_ICONS = ["CircleCheck", "Sent", "MessageSquare"]
+  .map((name) => `[data-icon="${name}"]`)
+  .join(", ");
+
+/**
+ * Turns routine crew rows in Pilot chats into one faint line each, so the Pilot's own messages
+ * carry the feed. Expanding a row is still bb's: only the collapsed preview is hidden.
+ */
+function QuietPilotFeed() {
+  const { state } = usePilotState();
+  const rows = (state?.pilots ?? [])
+    .map((pilot) => `[data-timeline-row-id^="${CSS.escape(pilot.threadId)}:"]`)
+    .join(", ");
+  if (!rows) return null;
+  const header = `:is(${rows}) button[aria-expanded]:has(${QUIET_ROW_ICONS})`;
+  // The text only changes when Pilots are added or removed, so React leaves the DOM alone otherwise.
+  const css = `
+${header} { opacity: 0.6; }
+${header}:is(:hover, :focus-visible, [aria-expanded="true"]) { opacity: 1; }
+${header} * { font-size: 12px !important; font-weight: 400 !important; text-decoration: none !important; }
+${header} a { opacity: 1; }
+${header} a:hover { text-decoration: underline !important; }
+${header} [data-prompt-mention] { border-color: transparent; background: none; padding: 0; }
+${header} [data-prompt-mention] [data-icon] { display: none; }
+:is(${rows}) div:has(> button[aria-expanded="false"] :is(${QUIET_ROW_ICONS})) ~ div:has(> div > [role="button"][aria-expanded="false"]) { display: none; }
+:is(${rows}) [data-markdown-preview] [data-prompt-mention] { max-width: 15rem; }
+`;
+  return <style>{css}</style>;
+}
+
+/**
+ * While a Pilot is on screen, plain-clicking a crew row in bb's sidebar, or any thread link in a
+ * chat, opens that thread in the side panel instead of replacing the Pilot conversation.
+ * Cmd/Ctrl/Shift/Alt+click still opens normally.
+ */
+function useCrewRightPanelRedirect(): void {
   const { state } = usePilotState();
   const panel = useAppPanel();
   const navigate = useBbNavigate();
@@ -180,6 +232,25 @@ function useSidebarCrewRightPanelRedirect(): void {
       if (!(target instanceof Element)) return;
       if (target.closest("[data-bb-pilot-thread-list]")) return;
 
+      const activeThreadId = threadIdFromPath(window.location.pathname);
+      const crewMap = activeThreadId ? crewByPilotRef.current.get(activeThreadId) : undefined;
+
+      const chatLink = timelineThreadLink(target);
+      if (chatLink) {
+        // With split panes the clicked chat can differ from the thread in the URL.
+        const pilotCrew = crewByPilotRef.current.get(chatLink.chatThreadId) ?? crewMap;
+        if (!pilotCrew || chatLink.threadId === activeThreadId) return;
+        event.preventDefault();
+        event.stopPropagation();
+        openCrewSideTab(
+          getPilotPanel(chatLink.chatThreadId) ?? getPilotPanel(activeThreadId) ?? panelRef.current,
+          navigateRef.current,
+          chatLink.threadId,
+          pilotCrew.get(chatLink.threadId) ?? chatLink.title,
+        );
+        return;
+      }
+      if (!crewMap) return;
       const sidebarRow = target.closest<HTMLElement>("[data-sidebar-thread-id]");
       if (!sidebarRow) return;
 
@@ -199,11 +270,6 @@ function useSidebarCrewRightPanelRedirect(): void {
         return;
       }
 
-      const activeThreadId = activeThreadIdFromLocation();
-      if (!activeThreadId) return;
-      const crewMap = crewByPilotRef.current.get(activeThreadId);
-      if (!crewMap) return;
-
       const clickedThreadId = sidebarRow.getAttribute("data-sidebar-thread-id");
       if (!clickedThreadId) return;
       const crewTitle = crewMap.get(clickedThreadId);
@@ -211,7 +277,12 @@ function useSidebarCrewRightPanelRedirect(): void {
 
       event.preventDefault();
       event.stopPropagation();
-      openCrewSideTab(panelRef.current, navigateRef.current, clickedThreadId, crewTitle);
+      openCrewSideTab(
+        getPilotPanel(activeThreadId) ?? panelRef.current,
+        navigateRef.current,
+        clickedThreadId,
+        crewTitle,
+      );
     };
 
     document.addEventListener("click", onClick, true);
@@ -227,7 +298,7 @@ export function PilotOverlay() {
   const [modal, setModal] = useState<PilotModalRequest | null>(null);
 
   useSectionCreateButton(String(values?.sectionName ?? "Pilots").trim());
-  useSidebarCrewRightPanelRedirect();
+  useCrewRightPanelRedirect();
 
   useEffect(() => {
     const openCreate = (event: Event) => {
@@ -249,13 +320,18 @@ export function PilotOverlay() {
     };
   }, []);
 
-  return modal ? (
-    <PilotModal
-      key={`${modal.kind}:${modal.threadId ?? ""}`}
-      request={modal}
-      onClose={() => setModal(null)}
-    />
-  ) : null;
+  return (
+    <>
+      {values?.quietFeed !== false && <QuietPilotFeed />}
+      {modal && (
+        <PilotModal
+          key={`${modal.kind}:${modal.threadId ?? ""}`}
+          request={modal}
+          onClose={() => setModal(null)}
+        />
+      )}
+    </>
+  );
 }
 
 function PilotModal({ request, onClose }: { request: PilotModalRequest; onClose: () => void }) {

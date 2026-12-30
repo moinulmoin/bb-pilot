@@ -14,6 +14,7 @@ import {
   type ExperimentalThreadContextCardProps,
   type ExperimentalThreadContextSegmentInput,
   type ExperimentalThreadContextSegmentProps,
+  type ExperimentalThreadHeaderRowProps,
   type ExperimentalThreadInfoProps,
   type ExperimentalThreadTabProps,
   type JsonValue,
@@ -56,6 +57,7 @@ import {
   liveCrewTabStatus,
   openCrewSideTab,
   parseCrewChatParams,
+  registerPilotPanel,
   statusLabel,
   toggleCrewSideTab,
   usePilotState,
@@ -117,9 +119,10 @@ export function partitionCrew(crew: PilotSummary["crew"]) {
 
 interface SharedThreadContextEntry {
   value: ThreadPilotContext | null;
-  seq: number;
-  lastTriggeredAt: number;
+  dirty: boolean;
   inflight: Promise<void> | null;
+  /** Keeps the banner mounted while its fresh-session dialog is open. */
+  rolloverOpen: boolean;
   listeners: Set<() => void>;
 }
 
@@ -129,38 +132,41 @@ const threadContextStore = new Map<string, SharedThreadContextEntry>();
 function getOrCreateContextEntry(threadId: string): SharedThreadContextEntry {
   let entry = threadContextStore.get(threadId);
   if (!entry) {
-    entry = { value: null, seq: 0, lastTriggeredAt: 0, inflight: null, listeners: new Set() };
+    entry = { value: null, dirty: false, inflight: null, rolloverOpen: false, listeners: new Set() };
     threadContextStore.set(threadId, entry);
   }
   return entry;
 }
 
+/** One request at a time per thread; a change during a request triggers exactly one more. */
 function fetchSharedThreadContext(
   rpc: ReturnType<typeof useRpc<typeof rpcContract>>,
   threadId: string,
-  force = false,
 ): void {
   const entry = getOrCreateContextEntry(threadId);
-  const now = Date.now();
-  if (entry.inflight && (!force || now - entry.lastTriggeredAt < 50)) return;
-  entry.lastTriggeredAt = now;
-  const requestSeq = ++entry.seq;
-  const run = rpc
-    .call("getThreadContext", { threadId })
-    .then((res) => {
-      if (entry.seq !== requestSeq) return;
-      entry.value = res;
+  entry.dirty = true;
+  entry.inflight ??= (async () => {
+    // Absorb same-tick calls from every mounted consumer before sending one RPC.
+    await null;
+    while (entry.dirty) {
+      entry.dirty = false;
+      try {
+        entry.value = await rpc.call("getThreadContext", { threadId });
+      } catch {
+        // A failed refresh keeps the last good value on screen.
+        entry.value ??= { kind: "none" };
+      }
       for (const notify of entry.listeners) notify();
-    })
-    .catch(() => {
-      if (entry.seq !== requestSeq) return;
-      entry.value = { kind: "none" };
-      for (const notify of entry.listeners) notify();
-    })
-    .finally(() => {
-      if (entry.seq === requestSeq) entry.inflight = null;
-    });
-  entry.inflight = run;
+    }
+    entry.inflight = null;
+  })();
+}
+
+function setRolloverOpen(threadId: string, open: boolean): void {
+  const entry = threadContextStore.get(threadId);
+  if (!entry || entry.rolloverOpen === open) return;
+  entry.rolloverOpen = open;
+  for (const notify of entry.listeners) notify();
 }
 
 function useThreadPilotContext(threadId: string | null): {
@@ -188,12 +194,12 @@ function useThreadPilotContext(threadId: string | null): {
 
   useRealtime("pilots:changed", () => {
     if (!threadId) return;
-    fetchSharedThreadContext(rpc, threadId, true);
+    fetchSharedThreadContext(rpc, threadId);
   });
 
   const refresh = useCallback(() => {
     if (!threadId) return;
-    fetchSharedThreadContext(rpc, threadId, true);
+    fetchSharedThreadContext(rpc, threadId);
   }, [rpc, threadId]);
 
   if (!threadId) return { context: { kind: "none" }, refresh };
@@ -204,6 +210,14 @@ function useThreadPilotContext(threadId: string | null): {
 export function useIsPilotThread(threadId: string): boolean {
   const { context } = useThreadPilotContext(threadId);
   return context?.kind === "pilot";
+}
+
+/** Draws nothing: shares each visible Pilot pane's side panel with the sidebar and chat links. */
+export function PilotPanelBridge({ threadId }: ExperimentalThreadHeaderRowProps) {
+  const isPilot = useIsPilotThread(threadId);
+  const panel = useAppPanel();
+  useEffect(() => (isPilot ? registerPilotPanel(threadId, panel) : undefined), [isPilot, panel, threadId]);
+  return null;
 }
 
 export function useIsCrewPanelSurface(surface: ExperimentalPanelSurface): boolean {
@@ -308,6 +322,7 @@ export function usePilotBannerVisible({ threadId }: ExperimentalThreadContextSeg
   const { context } = useThreadPilotContext(threadId);
   if (!context || context.kind === "none" || context.kind === "crew") return false;
   if (context.kind === "unconfigured-in-section") return true;
+  if (threadContextStore.get(threadId)?.rolloverOpen) return true;
   const { needsYou, running } = partitionCrew(context.pilot.crew);
   return needsYou.length > 0 || running.length > 0;
 }
@@ -470,7 +485,8 @@ export function PilotLiveBannerDetails({
   const { context } = useThreadPilotContext(threadId);
   const navigate = useBbNavigate();
   const panel = useAppPanel();
-  const [showRollover, setShowRollover] = useState(false);
+  const showRollover = threadContextStore.get(threadId)?.rolloverOpen ?? false;
+  useEffect(() => () => setRolloverOpen(threadId, false), [threadId]);
 
   if (!isExpanded || !context || context.kind !== "pilot") return null;
 
@@ -506,7 +522,7 @@ export function PilotLiveBannerDetails({
           )}
           <button
             type="button"
-            onClick={() => setShowRollover(true)}
+            onClick={() => setRolloverOpen(threadId, true)}
             className={CHIP_BUTTON}
           >
             <UiGlyph name="Refresh" className="size-3" />
@@ -531,7 +547,7 @@ export function PilotLiveBannerDetails({
         </button>
       </div>
       {showRollover && (
-        <RolloverSessionModal pilot={pilot} onClose={() => setShowRollover(false)} />
+        <RolloverSessionModal pilot={pilot} onClose={() => setRolloverOpen(threadId, false)} />
       )}
     </>
   );
@@ -815,6 +831,8 @@ export function PilotCrewTab({ threadId }: ExperimentalThreadTabProps) {
   const panel = useAppPanel();
   const panelTabs = usePanelTabs();
   const navigate = useBbNavigate();
+  const { state: pilotState } = usePilotState();
+  const settledKey = pilotState?.settledThreadIds.join() ?? "";
 
   const [menu, setMenu] = useState<CrewMenuState | null>(null);
   const [showAllIdle, setShowAllIdle] = useState(false);
@@ -853,7 +871,7 @@ export function PilotCrewTab({ threadId }: ExperimentalThreadTabProps) {
     if (settledOpen && context?.kind === "pilot") {
       void loadSettled(context.pilot.threadId);
     }
-  }, [settledOpen, context?.kind === "pilot" ? context.pilot.threadId : null, loadSettled]);
+  }, [settledOpen, context?.kind === "pilot" ? context.pilot.threadId : null, settledKey, loadSettled]);
 
   if (!context || context.kind !== "pilot") {
     return (
@@ -877,7 +895,6 @@ export function PilotCrewTab({ threadId }: ExperimentalThreadTabProps) {
       await rpc.call("settleCrew", { threadId: crewId });
       toast.success("Crew thread settled");
       refresh();
-      if (settledOpen) void loadSettled(pilot.threadId);
       return true;
     } catch (err) {
       toast.error(errorMessage(err, "Could not settle crew thread."));
@@ -898,7 +915,6 @@ export function PilotCrewTab({ threadId }: ExperimentalThreadTabProps) {
         toast.info("No finished crew threads to settle.");
       }
       refresh();
-      if (settledOpen) void loadSettled(pilot.threadId);
     } catch (err) {
       toast.error(errorMessage(err, "Could not settle finished crew threads."));
     } finally {
@@ -911,7 +927,6 @@ export function PilotCrewTab({ threadId }: ExperimentalThreadTabProps) {
       await rpc.call("unsettleCrew", { threadId: crewId });
       toast.success("Crew thread restored to active");
       refresh();
-      void loadSettled(pilot.threadId);
       return true;
     } catch (err) {
       toast.error(errorMessage(err, "Could not restore crew thread."));

@@ -2,6 +2,22 @@
 
 All notable changes to `bb-pilot` are documented in this file.
 
+## [0.8.0] - 2026-12-30
+
+### Added
+- **Quiet Pilot chats:** routine crew updates (finished, sent to, message from) are now one faint line each. Click a line to expand it. Failed, interrupted and needs-attention updates keep their normal look. Turn it off with the `quietFeed` setting.
+- **Shorter Pilot reports:** Pilots are told to lead with the outcome in 1–3 sentences and to skip routine status.
+
+### Fixed
+- Clicking a thread link or chip inside a Pilot chat opens it in the side panel instead of replacing the Pilot chat. `Cmd/Ctrl+click` still opens it normally.
+- Crew rows clicked in the sidebar open as a side panel tab beside the Pilot, not as a split pane.
+- A failed refresh no longer clears a Pilot's banner, card and Crew tab, and updates that arrive during a refresh are no longer missed.
+- The Pilots sidebar shows a loading state instead of "Create your first Pilot" while it loads, and offers a retry if loading fails.
+- The "Start fresh session" dialog stays open when the last running crew thread finishes.
+- The Settled list in the Crew tab updates while it is open.
+- Switching quickly between skills can no longer show an empty editor for a skill that is still loading.
+- Less background work in the page while agents stream.
+
 ## [0.7.2] - 2026-12-30
 
 ### Fixed
