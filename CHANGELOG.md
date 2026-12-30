@@ -2,6 +2,13 @@
 
 All notable changes to `bb-pilot` are documented in this file.
 
+## [0.7.1] - 2026-12-30
+
+### Polished
+- **Sidebar header & symmetric `+` actions (`src/ui/thread-list.tsx`):** hid the redundant top `New thread` row while the `Pilots` sidebar is active and added a matching small `+` button right beside `Threads` (preserving `⇧⌘O`).
+- **Tactile Settle / Settled & disclosure craft (`src/ui/primitives.tsx`, `src/ui/thread-list.tsx`, `src/ui/thread.tsx`, `src/ui/glyphs.tsx`):** added crisp iconography (`Archive`, `RotateCcw`, `Check`), soft pill counts, smooth `180ms` height-animated `Collapse` disclosures with rotating chevrons (`motion-reduce` safe), muted tabular timestamps on crew rows, and hover-revealed `RowAction` settle buttons with spin → check feedback and row dimming.
+- **`Pilot Calm` theme refinement (`themes/pilot-calm.css`):** tuned surface contrast, subtle composer focus elevation, and sidebar rhythm while preserving the compact `78px` composer and `15px / 1.62` reading scale.
+
 ## [0.7.0] - 2026-12-30
 
 ### Added

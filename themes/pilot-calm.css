@@ -50,8 +50,8 @@
   --popover: #ffffff;
   --popover-foreground: #1b1b19;
   --muted: #f2f1ed;
-  --muted-foreground: #66645e;
-  --subtle-foreground: #84817a;
+  --muted-foreground: #615f59;
+  --subtle-foreground: #716e67;
   --accent: #efede8;
   --accent-foreground: #1b1b19;
   --secondary: #f2f1ed;
@@ -69,6 +69,8 @@
   --warning: #d97706;
   --success: #15803d;
   --destructive: #dc2626;
+  --composer-shadow: 0 1px 2px rgba(27, 27, 25, 0.04);
+  --composer-shadow-focus: 0 1px 2px rgba(27, 27, 25, 0.05), 0 6px 20px -8px rgba(27, 27, 25, 0.14);
 }
 
 .dark {
@@ -86,8 +88,8 @@
   --popover: #1e2026;
   --popover-foreground: #ececef;
   --muted: #1f2127;
-  --muted-foreground: #9a9da7;
-  --subtle-foreground: #777b86;
+  --muted-foreground: #a0a3ad;
+  --subtle-foreground: #868a95;
   --accent: #24262e;
   --accent-foreground: #f2f2f5;
   --secondary: #22242b;
@@ -105,6 +107,8 @@
   --warning: #f59e0b;
   --success: #22c55e;
   --destructive: #ef4444;
+  --composer-shadow: 0 1px 2px rgba(0, 0, 0, 0.25);
+  --composer-shadow-focus: 0 1px 2px rgba(0, 0, 0, 0.3), 0 8px 24px -8px rgba(0, 0, 0, 0.55);
 }
 
 /* Comfortable Capy/T3-style chat reading rhythm */
@@ -134,9 +138,36 @@
   padding-bottom: 6px;
 }
 
+/* Quiet hairline at rest; a firmer edge and a little lift while writing. Never changes size. */
+.bb-app-shell form[data-promptbox] {
+  border-color: var(--input);
+  box-shadow: var(--composer-shadow);
+}
+
+.bb-app-shell form[data-promptbox]:focus-within {
+  border-color: color-mix(in srgb, var(--ring) 55%, var(--input));
+  box-shadow: var(--composer-shadow-focus);
+}
+
 .bb-app-shell [data-thread-window] .ProseMirror {
   font-size: var(--composer);
   line-height: 1.5;
+}
+
+/* Fast, short fades only: nothing in the theme moves. */
+@media (prefers-reduced-motion: no-preference) {
+  .bb-app-shell form[data-promptbox] {
+    transition:
+      border-color 150ms ease-out,
+      box-shadow 150ms ease-out;
+  }
+
+  .bb-app-shell [data-sidebar-thread-id] {
+    transition:
+      background-color 120ms ease-out,
+      color 120ms ease-out,
+      opacity 150ms ease-out;
+  }
 }
 
 @media (max-width: 767px) {

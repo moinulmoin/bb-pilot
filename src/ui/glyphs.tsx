@@ -162,6 +162,29 @@ export function PilotGlyphArt({ glyph, className }: { glyph: PilotGlyph; classNa
   );
 }
 
+/** Interface icons that bb's `<Icon />` has no artwork for; it would draw its generic fallback. */
+const UI_GLYPHS = {
+  Compass: GLYPHS_BY_NAME.get("Compass")?.art,
+  Refresh: (
+    <>
+      <path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8" />
+      <path d="M21 3v5h-5" />
+      <path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16" />
+      <path d="M8 16H3v5" />
+    </>
+  ),
+} satisfies Record<string, ReactNode>;
+
+export function UiGlyph({
+  name,
+  className,
+}: {
+  name: keyof typeof UI_GLYPHS;
+  className: string;
+}) {
+  return <GlyphSvg className={className}>{UI_GLYPHS[name]}</GlyphSvg>;
+}
+
 /** Stroke width matches bb's own icons. */
 function GlyphSvg({ className, children }: { className: string; children: ReactNode }) {
   return (

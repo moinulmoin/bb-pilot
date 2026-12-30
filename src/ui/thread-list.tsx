@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState, type MouseEvent } from "react";
+import { useCallback, useMemo, useState, type MouseEvent, type ReactNode } from "react";
 import {
   experimental_ThreadActionsContextMenu as ThreadActionsContextMenu,
   experimental_ThreadRowMetadata as ThreadRowMetadata,
@@ -12,18 +12,69 @@ import {
 } from "@get-bb/plugin-sdk/app";
 import { toast } from "sonner";
 import type { PilotSummary, rpcContract } from "../../server.js";
+import { UiGlyph } from "./glyphs.js";
+import {
+  AttentionDot,
+  Collapse,
+  DisclosureChevron,
+  DisclosureHeader,
+  ROW_FOCUS,
+  ROW_SETTLING,
+  RowAction,
+} from "./primitives.js";
 import {
   Icon,
   PilotIcon,
   StatusDot,
   errorMessage,
-  formatRelativeTime,
+  formatCompactTime,
   openCrewSideTab,
   openPilotModal,
   sortPilots,
   usePilotState,
 } from "./shared.js";
-import { TOP_RECENT_CREW_LIMIT, partitionCrew } from "./thread.js";
+import { TOP_RECENT_CREW_LIMIT, isCrewRunning, partitionCrew } from "./thread.js";
+
+const SETTLED_LIMIT = 40;
+
+/**
+ * bb's own "New thread" button repeats the "+" beside Threads. The rule lives only as long as
+ * this list is mounted; the keyboard shortcut does not depend on the button.
+ */
+const HIDE_NATIVE_NEW_THREAD_CSS =
+  "[data-sidebar-header-slot] [data-bb-plugin='navigation'] { display: none !important; }";
+
+/** Hover stays lighter than the current row, so the two never read as the same state. */
+function rowTone(active: boolean): string {
+  return active
+    ? "bg-sidebar-accent text-sidebar-accent-foreground"
+    : "text-sidebar-foreground hover:bg-sidebar-accent/60";
+}
+
+const MORE_BUTTON = `flex h-6 w-full items-center rounded-md px-2 text-left text-[11px] text-muted-foreground transition-colors hover:bg-sidebar-accent/60 hover:text-foreground ${ROW_FOCUS}`;
+
+function SectionHeading({ children, action }: { children: ReactNode; action?: ReactNode }) {
+  return (
+    <div className="flex h-6 items-center justify-between pl-2 pr-1 text-[11px] font-medium tracking-wide text-muted-foreground">
+      {children}
+      {action}
+    </div>
+  );
+}
+
+function AddButton({ label, onClick }: { label: string; onClick: () => void }) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      title={label}
+      aria-label={label}
+      className={`flex size-6 items-center justify-center rounded-md text-muted-foreground transition-[background-color,color,scale] duration-150 ease-out hover:bg-sidebar-accent hover:text-foreground active:scale-90 motion-reduce:transition-none motion-reduce:active:scale-100 ${ROW_FOCUS}`}
+    >
+      <Icon name="Plus" className="size-3.5" aria-hidden />
+    </button>
+  );
+}
 
 function isBusyThread(thread: PluginSidebarThread): boolean {
   return (
@@ -47,10 +98,13 @@ function StandardThreadRow({
   thread,
   activeThreadId,
   onNavigate,
+  muted = false,
 }: {
   thread: PluginSidebarThread;
   activeThreadId: string | null;
   onNavigate: () => void;
+  /** Settled rows sit quieter than live ones. */
+  muted?: boolean;
 }) {
   const navigate = useBbNavigate();
   const { splitProps } = useSidebarThreadSplit(thread.id);
@@ -71,14 +125,15 @@ function StandardThreadRow({
         href={thread.href}
         data-sidebar-thread-id={thread.id}
         onClick={handleClick}
+        aria-current={isActive ? "page" : undefined}
         {...splitProps}
-        className={`group flex min-w-0 items-center gap-2 rounded-md px-2 py-1.5 text-left transition-colors hover:bg-sidebar-accent ${
-          isActive ? "bg-sidebar-accent font-medium text-sidebar-accent-foreground" : "text-sidebar-foreground"
-        }`}
+        className={`group flex min-h-(--bb-sidebar-row-height) min-w-0 items-center gap-2 rounded-md px-2 py-1 text-left transition-colors ${ROW_FOCUS} ${rowTone(
+          isActive,
+        )} ${isActive ? "font-medium" : muted ? "opacity-75 hover:opacity-100" : ""}`}
       >
         <span className="flex size-4 shrink-0 items-center justify-center">
           {attention ? (
-            <span className="size-2 rounded-full bg-amber-500" aria-hidden="true" />
+            <AttentionDot />
           ) : busy ? (
             <StatusDot status="running" />
           ) : thread.isUnread ? (
@@ -129,13 +184,11 @@ function PilotListItem({
   const panel = useAppPanel();
   const { splitProps } = useSidebarThreadSplit(pilot.threadId);
   const [showAllIdle, setShowAllIdle] = useState(false);
-  const [settlingId, setSettlingId] = useState<string | null>(null);
 
   const isActive = activeThreadId === pilot.threadId;
   const { needsYou, running, idle } = useMemo(() => partitionCrew(pilot.crew), [pilot.crew]);
-  const visibleIdle = showAllIdle ? idle : idle.slice(0, TOP_RECENT_CREW_LIMIT);
-  const visibleCrew = [...needsYou, ...running, ...visibleIdle];
-  const hiddenIdleCount = Math.max(0, idle.length - visibleIdle.length);
+  const topCrew = [...needsYou, ...running, ...idle.slice(0, TOP_RECENT_CREW_LIMIT)];
+  const olderIdle = idle.slice(TOP_RECENT_CREW_LIMIT);
 
   const attentionCount = needsYou.length + (pilot.needsAttention ? 1 : 0);
   const attentionBadge = attentionCount > 99 ? "99+" : String(attentionCount);
@@ -148,182 +201,176 @@ function PilotListItem({
           ? `${running.length} crew running`
           : null;
 
-  const handleSettle = async (e: MouseEvent, crewId: string) => {
-    e.preventDefault();
-    e.stopPropagation();
-    setSettlingId(crewId);
+  const settle = async (crewId: string): Promise<boolean> => {
     try {
       await rpc.call("settleCrew", { threadId: crewId });
       toast.success("Crew thread settled");
+      return true;
     } catch (err) {
       toast.error(errorMessage(err, "Could not settle crew thread."));
-    } finally {
-      setSettlingId(null);
+      return false;
     }
   };
 
+  const renderCrewRow = (c: PilotSummary["crew"][number]) => {
+    const label = c.title || c.id;
+    const crewActive = activeThreadId === c.id;
+    const isIdle = !c.needsAttention && !isCrewRunning(c.status);
+    return (
+      <ThreadActionsContextMenu key={c.id} thread={{ id: c.id }}>
+        <div
+          data-sidebar-thread-id={c.id}
+          className={`group/crew flex h-7 items-center gap-1 rounded-md pr-1 transition-[background-color,color,opacity] duration-150 ${rowTone(
+            crewActive,
+          )} ${crewActive ? "font-medium" : ""} ${ROW_SETTLING}`}
+        >
+          <button
+            type="button"
+            aria-current={crewActive ? "page" : undefined}
+            onClick={(e) => {
+              if (
+                activeThreadId === pilot.threadId &&
+                !e.metaKey &&
+                !e.ctrlKey &&
+                !e.shiftKey &&
+                !e.altKey
+              ) {
+                openCrewSideTab(panel, navigate, c.id, label);
+                onNavigate();
+                return;
+              }
+              navigate.toThread(c.id, e.metaKey || e.ctrlKey ? { split: true } : undefined);
+              onNavigate();
+            }}
+            title={
+              activeThreadId === pilot.threadId
+                ? `${label} · Click to open beside Pilot · Cmd/Ctrl+click for split`
+                : label
+            }
+            className={`flex h-full min-w-0 flex-1 items-center gap-2 rounded-md pl-2 text-left ${ROW_FOCUS}`}
+          >
+            {c.needsAttention ? <AttentionDot /> : <StatusDot status={c.status} />}
+            <span className="truncate text-xs leading-snug">{label}</span>
+          </button>
+
+          {isIdle ? (
+            // The timestamp and the Settle button share one cell and trade places on hover.
+            <span className="grid h-6 min-w-6 shrink-0 items-center justify-items-end *:col-start-1 *:row-start-1">
+              <span className="pr-1 text-[10px] tabular-nums text-muted-foreground transition-opacity duration-150 group-focus-within/crew:opacity-0 group-hover/crew:opacity-0 group-has-[[data-row-action-busy]]/crew:opacity-0 motion-reduce:transition-none [@media(hover:none)]:opacity-0">
+                {formatCompactTime(c.updatedAt)}
+              </span>
+              <RowAction
+                icon="Archive"
+                label={`Settle ${label}`}
+                title="Settle crew thread"
+                run={() => settle(c.id)}
+                className="scale-90 opacity-0 group-focus-within/crew:scale-100 group-focus-within/crew:opacity-100 group-hover/crew:scale-100 group-hover/crew:opacity-100 data-[row-action-busy]:scale-100 data-[row-action-busy]:opacity-100 [@media(hover:none)]:scale-100 [@media(hover:none)]:opacity-100"
+              />
+            </span>
+          ) : (
+            <span
+              className={`shrink-0 pr-1 text-[10px] ${
+                c.needsAttention
+                  ? "font-medium text-amber-700 dark:text-amber-300"
+                  : "text-muted-foreground"
+              }`}
+            >
+              {c.needsAttention ? "Ask" : "Live"}
+            </span>
+          )}
+        </div>
+      </ThreadActionsContextMenu>
+    );
+  };
+
   return (
-    <div className="space-y-0.5">
+    <div>
       <ThreadActionsContextMenu thread={{ id: pilot.threadId }}>
         <div
           data-sidebar-thread-id={pilot.threadId}
-          className={`group flex items-center gap-1 rounded-md px-1.5 py-1.5 transition-colors hover:bg-sidebar-accent ${
-            isActive ? "bg-sidebar-accent text-sidebar-accent-foreground" : "text-sidebar-foreground"
-          }`}
+          className={`group flex min-h-8 items-center gap-0.5 rounded-md pr-1 transition-colors ${rowTone(isActive)}`}
           {...splitProps}
         >
           <button
             type="button"
+            aria-current={isActive ? "page" : undefined}
             onClick={() => {
               navigate.toThread(pilot.threadId);
               onNavigate();
             }}
-            className="flex min-w-0 flex-1 items-center gap-2 text-left"
+            className={`flex min-w-0 flex-1 items-center gap-2 self-stretch rounded-md py-1 pl-2 text-left ${ROW_FOCUS}`}
           >
             <PilotIcon providerId={pilot.providerId} icon={pilot.icon} size="sm" />
-            <div className="min-w-0 flex-1">
-              <div className="flex items-center justify-between gap-1.5">
+            <span className="min-w-0 flex-1">
+              <span className="flex items-center justify-between gap-2">
                 <span className="truncate text-[13px] font-medium leading-snug">{pilot.name}</span>
-                <span className="flex shrink-0 items-center gap-1">
+                <span className="flex shrink-0 items-center gap-1.5">
                   {attentionCount > 0 && (
                     <span
                       title={`${attentionCount} waiting on you`}
-                      className="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-amber-500/20 px-1 text-[10px] font-semibold text-amber-700 dark:text-amber-300"
+                      className="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-amber-500/15 px-1 text-[10px] font-semibold leading-none tabular-nums text-amber-700 dark:text-amber-300"
                     >
                       {attentionBadge}
+                      <span className="sr-only"> waiting on you</span>
                     </span>
                   )}
                   {running.length > 0 && attentionCount === 0 && <StatusDot status="running" />}
-                  <span className="text-[11px] tabular-nums text-muted-foreground">
-                    {formatRelativeTime(pilot.updatedAt)}
+                  <span className="text-[10px] font-normal tabular-nums text-muted-foreground">
+                    {formatCompactTime(pilot.updatedAt)}
                   </span>
                 </span>
-              </div>
+              </span>
               {secondaryLine && (
-                <div
-                  className={`truncate text-[11px] leading-tight ${
+                <span
+                  className={`block truncate text-[11px] font-normal leading-tight ${
                     attentionCount > 0
                       ? "text-amber-700 dark:text-amber-300"
                       : "text-muted-foreground"
                   }`}
                 >
                   {secondaryLine}
-                </div>
+                </span>
               )}
-            </div>
+            </span>
           </button>
 
-          {pilot.crew.length > 0 && (
+          {pilot.crew.length > 0 ? (
             <button
               type="button"
               onClick={onToggleExpand}
               aria-expanded={expanded}
               aria-label={expanded ? `Hide ${pilot.name} crew` : `Show ${pilot.name} crew`}
-              title={
-                expanded
-                  ? "Hide crew"
-                  : `Show crew (${pilot.crew.length})`
-              }
-              className="flex size-5 shrink-0 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-foreground"
+              title={expanded ? "Hide crew" : `Show crew (${pilot.crew.length})`}
+              className={`flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-foreground/[0.07] hover:text-foreground ${ROW_FOCUS}`}
             >
-              <Icon
-                name={expanded ? "ChevronDown" : "ChevronRight"}
-                className="size-3.5"
-                aria-hidden
-              />
+              <DisclosureChevron open={expanded} className="size-3.5" />
             </button>
+          ) : (
+            // Keeps timestamps in one column whether or not a Pilot has crew.
+            <span className="size-6 shrink-0" aria-hidden="true" />
           )}
         </div>
       </ThreadActionsContextMenu>
 
-      {expanded && visibleCrew.length > 0 && (
-        <div className="ml-3.5 space-y-0.5 border-l border-sidebar-border/80 pl-2">
-          {visibleCrew.map((c) => {
-            const label = c.title || c.id;
-            const crewActive = activeThreadId === c.id;
-            const isIdle = !c.needsAttention && c.status !== "active" && c.status !== "running" && c.status !== "starting";
-            return (
-              <ThreadActionsContextMenu key={c.id} thread={{ id: c.id }}>
-                <div
-                  data-sidebar-thread-id={c.id}
-                  className={`group flex items-center gap-1.5 rounded-md px-2 py-1 text-left transition-colors hover:bg-sidebar-accent ${
-                    crewActive
-                      ? "bg-sidebar-accent font-medium text-sidebar-accent-foreground"
-                      : "text-sidebar-foreground/85"
-                  }`}
-                >
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      if (
-                        activeThreadId === pilot.threadId &&
-                        !e.metaKey &&
-                        !e.ctrlKey &&
-                        !e.shiftKey &&
-                        !e.altKey
-                      ) {
-                        openCrewSideTab(panel, navigate, c.id, label);
-                        onNavigate();
-                        return;
-                      }
-                      navigate.toThread(c.id, e.metaKey || e.ctrlKey ? { split: true } : undefined);
-                      onNavigate();
-                    }}
-                    title={
-                      activeThreadId === pilot.threadId
-                        ? `${label} · Click to open beside Pilot · Cmd/Ctrl+click for split`
-                        : label
-                    }
-                    className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
-                  >
-                    {c.needsAttention ? (
-                      <span className="size-1.5 shrink-0 rounded-full bg-amber-500" aria-hidden="true" />
-                    ) : (
-                      <StatusDot status={c.status} />
-                    )}
-                    <span className="truncate text-xs leading-snug">{label}</span>
-                  </button>
-
-                  {isIdle ? (
-                    <button
-                      type="button"
-                      disabled={settlingId === c.id}
-                      onClick={(e) => void handleSettle(e, c.id)}
-                      title="Settle crew thread"
-                      className="shrink-0 rounded px-1 py-0.5 text-[10px] text-muted-foreground opacity-0 transition-opacity hover:bg-accent hover:text-foreground focus-visible:opacity-100 group-hover:opacity-100"
-                    >
-                      {settlingId === c.id ? "…" : "Settle"}
-                    </button>
-                  ) : (
-                    <span className="shrink-0 text-[10px] text-muted-foreground">
-                      {c.needsAttention ? "Ask" : "Live"}
-                    </span>
-                  )}
-                </div>
-              </ThreadActionsContextMenu>
-            );
-          })}
-
-          {hiddenIdleCount > 0 && (
+      <Collapse open={expanded && pilot.crew.length > 0}>
+        {/* The rail drops from the centre of the Pilot's icon. */}
+        <div className="mb-1 ml-4 mt-0.5 border-l border-sidebar-border pl-1.5">
+          {topCrew.map(renderCrewRow)}
+          <Collapse open={showAllIdle && olderIdle.length > 0}>
+            {olderIdle.map(renderCrewRow)}
+          </Collapse>
+          {olderIdle.length > 0 && (
             <button
               type="button"
-              onClick={() => setShowAllIdle(true)}
-              className="w-full rounded px-2 py-0.5 text-left text-[11px] text-muted-foreground hover:bg-sidebar-accent hover:text-foreground"
+              onClick={() => setShowAllIdle((v) => !v)}
+              aria-expanded={showAllIdle}
+              className={MORE_BUTTON}
             >
-              Show {hiddenIdleCount} more
-            </button>
-          )}
-          {showAllIdle && idle.length > TOP_RECENT_CREW_LIMIT && (
-            <button
-              type="button"
-              onClick={() => setShowAllIdle(false)}
-              className="w-full rounded px-2 py-0.5 text-left text-[11px] text-muted-foreground hover:bg-sidebar-accent hover:text-foreground"
-            >
-              Show top {TOP_RECENT_CREW_LIMIT}
+              {showAllIdle ? `Show top ${TOP_RECENT_CREW_LIMIT}` : `Show ${olderIdle.length} more`}
             </button>
           )}
         </div>
-      )}
+      </Collapse>
     </div>
   );
 }
@@ -351,7 +398,7 @@ export function PilotsThreadList({
   const archivedList = useSidebarThreads({
     experimental_lifecycles: ["archived"],
     experimental_enabled: settledOpen,
-    limit: 40,
+    limit: SETTLED_LIMIT,
   });
 
   const pilots = useMemo(() => sortPilots(pilotState?.pilots ?? []), [pilotState]);
@@ -402,61 +449,51 @@ export function PilotsThreadList({
 
   return (
     <div data-bb-pilot-thread-list="true" className="flex flex-col gap-4 px-1.5 pb-4 text-sidebar-foreground">
+      <style>{HIDE_NATIVE_NEW_THREAD_CSS}</style>
+
       {/* Pilots section (Capy Captains-first) */}
-      <section className="space-y-1">
-        <div className="flex items-center justify-between px-1.5">
+      <section className="space-y-0.5">
+        <SectionHeading action={<AddButton label="New Pilot" onClick={() => openPilotModal("create")} />}>
           <button
             type="button"
             onClick={() => {
               navigate.toPluginPanel("pilots");
               onNavigate();
             }}
-            className="text-[11px] font-medium tracking-wide text-muted-foreground transition-colors hover:text-foreground"
+            title="Open Pilots page"
+            className={`rounded transition-colors hover:text-foreground ${ROW_FOCUS}`}
           >
             Pilots
           </button>
-          <button
-            type="button"
-            onClick={() => openPilotModal("create")}
-            title="New Pilot"
-            aria-label="New Pilot"
-            className="flex size-5 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-foreground"
-          >
-            <Icon name="Plus" className="size-3.5" aria-hidden />
-          </button>
-        </div>
+        </SectionHeading>
 
         {pilots.length === 0 ? (
           <button
             type="button"
             onClick={() => openPilotModal("create")}
-            className="flex w-full items-center gap-2 rounded-md border border-dashed border-sidebar-border px-2.5 py-2 text-xs text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-foreground"
+            className={`flex w-full items-center gap-2 rounded-md border border-dashed border-sidebar-border px-2 py-2 text-xs text-muted-foreground transition-colors hover:bg-sidebar-accent/60 hover:text-foreground ${ROW_FOCUS}`}
           >
-            <Icon name="Compass" className="size-3.5" aria-hidden />
+            <UiGlyph name="Compass" className="size-3.5" />
             <span>Create your first Pilot</span>
           </button>
         ) : (
-          <div className="space-y-0.5">
-            {pilots.map((pilot) => (
-              <PilotListItem
-                key={pilot.threadId}
-                pilot={pilot}
-                activeThreadId={activeThreadId}
-                expanded={expandedPilots.has(pilot.threadId)}
-                onToggleExpand={() => togglePilot(pilot.threadId)}
-                onNavigate={onNavigate}
-              />
-            ))}
-          </div>
+          pilots.map((pilot) => (
+            <PilotListItem
+              key={pilot.threadId}
+              pilot={pilot}
+              activeThreadId={activeThreadId}
+              expanded={expandedPilots.has(pilot.threadId)}
+              onToggleExpand={() => togglePilot(pilot.threadId)}
+              onNavigate={onNavigate}
+            />
+          ))
         )}
       </section>
 
       {/* Pinned threads */}
       {pinnedThreads.length > 0 && (
         <section className="space-y-0.5">
-          <div className="px-1.5 text-[11px] font-medium tracking-wide text-muted-foreground">
-            Pinned
-          </div>
+          <SectionHeading>Pinned</SectionHeading>
           {pinnedThreads.map((t) => (
             <StandardThreadRow
               key={t.id}
@@ -470,9 +507,19 @@ export function PilotsThreadList({
 
       {/* Active threads */}
       <section className="space-y-0.5">
-        <div className="px-1.5 text-[11px] font-medium tracking-wide text-muted-foreground">
+        <SectionHeading
+          action={
+            <AddButton
+              label="New thread"
+              onClick={() => {
+                navigate.toCompose({ focusPrompt: true });
+                onNavigate();
+              }}
+            />
+          }
+        >
           Threads
-        </div>
+        </SectionHeading>
         {activeThreads.length === 0 ? (
           <p className="px-2 py-1 text-xs text-muted-foreground">No active threads</p>
         ) : (
@@ -487,73 +534,69 @@ export function PilotsThreadList({
         )}
       </section>
 
-      {/* Working shelf (T3 calm triage) */}
-      {workingThreads.length > 0 && (
-        <section className="space-y-0.5">
-          <button
-            type="button"
-            onClick={() => setWorkingOpen((v) => !v)}
-            className="flex w-full items-center justify-between px-1.5 text-[11px] font-medium text-muted-foreground transition-colors hover:text-foreground"
-          >
-            <span className="inline-flex items-center gap-1.5">
-              <StatusDot status="running" />
-              Working ({workingThreads.length})
-            </span>
-            <Icon
-              name={workingOpen ? "ChevronDown" : "ChevronRight"}
-              className="size-3"
-              aria-hidden
+      {/* Quiet shelves (T3 calm triage): Working, then lazy-loaded Settled */}
+      <div className="space-y-0.5 border-t border-sidebar-border pt-2">
+        {workingThreads.length > 0 && (
+          <section>
+            <DisclosureHeader
+              leading={<StatusDot status="running" />}
+              label="Working"
+              count={workingThreads.length}
+              open={workingOpen}
+              onToggle={() => setWorkingOpen((v) => !v)}
+              className="h-7 px-2 text-[11px]"
             />
-          </button>
-          {workingOpen &&
-            workingThreads.map((t) => (
-              <StandardThreadRow
-                key={t.id}
-                thread={t}
-                activeThreadId={activeThreadId}
-                onNavigate={onNavigate}
-              />
-            ))}
-        </section>
-      )}
-
-      {/* Settled / Archived shelf (lazy-loaded) */}
-      <section className="space-y-0.5 pt-1">
-        <button
-          type="button"
-          onClick={() => setSettledOpen((v) => !v)}
-          className="flex w-full items-center justify-between px-1.5 text-[11px] font-medium text-muted-foreground transition-colors hover:text-foreground"
-        >
-          <span>
-            Settled
-            {settledOpen && settledThreads.length > 0 ? ` (${settledThreads.length})` : ""}
-          </span>
-          <Icon
-            name={settledOpen ? "ChevronDown" : "ChevronRight"}
-            className="size-3"
-            aria-hidden
-          />
-        </button>
-
-        {settledOpen && (
-          <div className="space-y-0.5">
-            {archivedList.status === "loading" && settledThreads.length === 0 ? (
-              <p className="px-2 py-1 text-xs text-muted-foreground">Loading…</p>
-            ) : settledThreads.length === 0 ? (
-              <p className="px-2 py-1 text-xs text-muted-foreground">No settled threads</p>
-            ) : (
-              settledThreads.map((t) => (
-                <StandardThreadRow
-                  key={t.id}
-                  thread={t}
-                  activeThreadId={activeThreadId}
-                  onNavigate={onNavigate}
-                />
-              ))
-            )}
-          </div>
+            <Collapse open={workingOpen}>
+              <div className="space-y-0.5 pb-1 pt-0.5">
+                {workingThreads.map((t) => (
+                  <StandardThreadRow
+                    key={t.id}
+                    thread={t}
+                    activeThreadId={activeThreadId}
+                    onNavigate={onNavigate}
+                  />
+                ))}
+              </div>
+            </Collapse>
+          </section>
         )}
-      </section>
+
+        <section>
+          <DisclosureHeader
+            leading={<Icon name="Archive" className="size-3.5" aria-hidden />}
+            label="Settled"
+            count={
+              settledThreads.length === 0
+                ? undefined
+                : archivedList.threads.length >= SETTLED_LIMIT
+                  ? `${settledThreads.length}+`
+                  : settledThreads.length
+            }
+            open={settledOpen}
+            onToggle={() => setSettledOpen((v) => !v)}
+            className="h-7 px-2 text-[11px]"
+          />
+          <Collapse open={settledOpen}>
+            <div className="space-y-0.5 pt-0.5">
+              {settledThreads.length === 0 ? (
+                <p className="px-2 py-1 text-xs text-muted-foreground">
+                  {archivedList.status === "loading" ? "Loading…" : "No settled threads"}
+                </p>
+              ) : (
+                settledThreads.map((t) => (
+                  <StandardThreadRow
+                    key={t.id}
+                    thread={t}
+                    activeThreadId={activeThreadId}
+                    onNavigate={onNavigate}
+                    muted
+                  />
+                ))
+              )}
+            </div>
+          </Collapse>
+        </section>
+      </div>
     </div>
   );
 }

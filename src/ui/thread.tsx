@@ -23,6 +23,17 @@ import type { PilotSummary, ThreadPilotContext, rpcContract } from "../../server
 
 type CrewThreadSummary = PilotSummary["crew"][number];
 import { PromoteThreadForm } from "./modals.js";
+import { UiGlyph } from "./glyphs.js";
+import {
+  AttentionDot,
+  Collapse,
+  CountBadge,
+  DisclosureChevron,
+  DisclosureHeader,
+  ROW_FOCUS,
+  ROW_SETTLING,
+  RowAction,
+} from "./primitives.js";
 import {
   CrewContextMenu,
   Dialog,
@@ -52,8 +63,40 @@ import {
 } from "./shared.js";
 
 export const TOP_RECENT_CREW_LIMIT = 5;
+const SETTLED_CREW_LIMIT = 50;
 
-function isCrewRunning(status: string): boolean {
+const CHIP_BUTTON = `inline-flex items-center gap-1.5 rounded-md border border-border bg-card px-2 py-1 text-[11px] font-medium text-foreground transition-colors hover:bg-accent ${ROW_FOCUS}`;
+const CARD = "overflow-hidden rounded-lg border bg-card";
+
+/** Settles every finished crew thread at once; sits in a section heading. */
+function SettleAllButton({
+  settling,
+  onClick,
+  children,
+}: {
+  settling: boolean;
+  onClick: () => void;
+  children: string;
+}) {
+  return (
+    <button
+      type="button"
+      disabled={settling}
+      onClick={onClick}
+      title="Archive finished idle crew threads out of active lists"
+      className={`inline-flex h-6 items-center gap-1.5 rounded-md px-1.5 text-[11px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:pointer-events-none disabled:opacity-60 ${ROW_FOCUS}`}
+    >
+      <Icon
+        name={settling ? "Spinner" : "Archive"}
+        className={`size-3.5 shrink-0 ${settling ? "animate-spin motion-reduce:animate-none" : ""}`}
+        aria-hidden
+      />
+      {settling ? "Settling…" : children}
+    </button>
+  );
+}
+
+export function isCrewRunning(status: string): boolean {
   return status === "active" || status === "running" || status === "starting";
 }
 
@@ -289,7 +332,7 @@ export function PilotLiveBannerSummary({
   if (context.kind === "unconfigured-in-section") {
     return (
       <div className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
-        <Icon name="Compass" className="size-3.5 shrink-0 text-foreground" aria-hidden />
+        <UiGlyph name="Compass" className="size-3.5 shrink-0 text-foreground" />
         <span className="truncate">
           In <span className="font-medium text-foreground">{context.sectionName}</span> without Pilot
           Docs
@@ -313,7 +356,7 @@ export function PilotLiveBannerSummary({
         title="Show Pilot controls"
         className="inline-flex shrink-0 items-center gap-1 rounded px-1 py-0.5 text-[11px] font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
       >
-        <Icon name="Compass" className="size-3 shrink-0" aria-hidden />
+        <UiGlyph name="Compass" className="size-3 shrink-0" />
         {needsYou.length > 0 ? (
           <span className="text-amber-700 dark:text-amber-300">
             {needsYou.length} need{needsYou.length === 1 ? "s" : ""} you
@@ -346,7 +389,7 @@ export function PilotLiveBannerSummary({
             }`}
           >
             {c.needsAttention ? (
-              <span className="size-1.5 shrink-0 rounded-full bg-amber-500" aria-hidden="true" />
+              <AttentionDot />
             ) : (
               <StatusDot status={c.status} />
             )}
@@ -444,7 +487,7 @@ export function PilotLiveBannerDetails({
           {docsHref ? (
             <a
               href={docsHref}
-              className="inline-flex items-center gap-1 rounded-md border border-border bg-card px-2 py-1 text-[11px] text-foreground hover:bg-accent"
+              className={CHIP_BUTTON}
             >
               <Icon name="FileText" className="size-3" aria-hidden />
               Docs
@@ -455,7 +498,7 @@ export function PilotLiveBannerDetails({
               onClick={() =>
                 navigate.toPluginPanel("pilots", { subPath: `${pilot.threadId}/docs` })
               }
-              className="inline-flex items-center gap-1 rounded-md border border-border bg-card px-2 py-1 text-[11px] text-foreground hover:bg-accent"
+              className={CHIP_BUTTON}
             >
               <Icon name="FileText" className="size-3" aria-hidden />
               Docs
@@ -464,17 +507,17 @@ export function PilotLiveBannerDetails({
           <button
             type="button"
             onClick={() => setShowRollover(true)}
-            className="inline-flex items-center gap-1 rounded-md border border-border bg-card px-2 py-1 text-[11px] text-foreground hover:bg-accent"
+            className={CHIP_BUTTON}
           >
-            <Icon name="RefreshCw" className="size-3" aria-hidden />
+            <UiGlyph name="Refresh" className="size-3" />
             {contextUsage ? `Fresh session (${contextUsage.percent}%)` : "Fresh session"}
           </button>
           <button
             type="button"
             onClick={() => panel.toggleTab({ tab: PILOT_CREW_TAB_REF })}
-            className="inline-flex items-center gap-1 rounded-md border border-border bg-card px-2 py-1 text-[11px] text-foreground hover:bg-accent"
+            className={CHIP_BUTTON}
           >
-            <Icon name="Compass" className="size-3" aria-hidden />
+            <UiGlyph name="Compass" className="size-3" />
             Open Crew tab
           </button>
         </div>
@@ -519,7 +562,7 @@ export function PilotContextCardSection({
       <>
         <InfoSection label="Pilot">
           <ThreadContextCardRow
-            icon="Compass"
+            leading={<UiGlyph name="Compass" className="size-3.5 text-muted-foreground" />}
             label="Set up as Pilot"
             trailing={context.sectionName}
             onClick={() => setShowSetupModal(true)}
@@ -581,15 +624,9 @@ export function PilotContextCardSection({
         label="Pilot"
         trailing={
           idle.length > 0 ? (
-            <button
-              type="button"
-              disabled={settling}
-              onClick={() => void handleSettleFinished()}
-              title="Archive finished idle crew threads out of active lists"
-              className="rounded px-1.5 py-0.5 text-[11px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:opacity-50"
-            >
-              {settling ? "Settling…" : "Settle idle"}
-            </button>
+            <SettleAllButton settling={settling} onClick={() => void handleSettleFinished()}>
+              Settle idle
+            </SettleAllButton>
           ) : undefined
         }
       >
@@ -608,7 +645,7 @@ export function PilotContextCardSection({
         />
 
         <ThreadContextCardRow
-          leading={<Icon name="RefreshCw" className="size-3.5 text-muted-foreground" aria-hidden />}
+          leading={<UiGlyph name="Refresh" className="size-3.5 text-muted-foreground" />}
           label="Fresh session"
           trailing={contextUsage ? `${contextUsage.percent}%` : "Roll over"}
           title={
@@ -620,7 +657,7 @@ export function PilotContextCardSection({
         />
 
         <ThreadContextCardRow
-          leading={<Icon name="Compass" className="size-3.5 text-muted-foreground" aria-hidden />}
+          leading={<UiGlyph name="Compass" className="size-3.5 text-muted-foreground" />}
           label="Crew panel"
           trailing={
             needsYou.length > 0
@@ -638,7 +675,7 @@ export function PilotContextCardSection({
           return (
             <ThreadContextCardRow
               key={c.id}
-              leading={<span className="size-1.5 rounded-full bg-amber-500" aria-hidden="true" />}
+              leading={<AttentionDot />}
               label={label}
               trailing="Needs you"
               title={`${label} · ${c.attentionLabel ?? "Needs you"} · Click to open in side panel`}
@@ -652,7 +689,12 @@ export function PilotContextCardSection({
             <ThreadContextCardRow
               leading={<Icon name="Clock" className="size-3.5 text-muted-foreground" aria-hidden />}
               label="Previous sessions"
-              trailing={`${pilot.previousSessionIds.length}`}
+              trailing={
+                <span className="inline-flex items-center gap-1.5">
+                  {pilot.previousSessionIds.length}
+                  <DisclosureChevron open={showLineage} />
+                </span>
+              }
               onClick={() => setShowLineage((v) => !v)}
             />
             {showLineage &&
@@ -660,7 +702,7 @@ export function PilotContextCardSection({
                 <ThreadContextCardRow
                   key={prevId}
                   leading={
-                    <Icon name="ExternalLink" className="size-3 text-muted-foreground" aria-hidden />
+                    <Icon name="ArrowUpRight" className="size-3 text-muted-foreground" aria-hidden />
                   }
                   label={`Session #${pilot.previousSessionIds.length - idx}`}
                   trailing={prevId.slice(0, 10)}
@@ -776,13 +818,11 @@ export function PilotCrewTab({ threadId }: ExperimentalThreadTabProps) {
 
   const [menu, setMenu] = useState<CrewMenuState | null>(null);
   const [showAllIdle, setShowAllIdle] = useState(false);
-  const [settlingId, setSettlingId] = useState<string | null>(null);
   const [settlingAll, setSettlingAll] = useState(false);
 
   const [settledOpen, setSettledOpen] = useState(false);
   const [settledLoading, setSettledLoading] = useState(false);
   const [settledCrew, setSettledCrew] = useState<CrewThreadSummary[] | null>(null);
-  const [restoringId, setRestoringId] = useState<string | null>(null);
 
   const [lineageOpen, setLineageOpen] = useState(false);
   const [showRollover, setShowRollover] = useState(false);
@@ -798,7 +838,7 @@ export function PilotCrewTab({ threadId }: ExperimentalThreadTabProps) {
     async (pilotId: string) => {
       setSettledLoading(true);
       try {
-        const res = await rpc.call("listSettledCrew", { pilotThreadId: pilotId, limit: 50 });
+        const res = await rpc.call("listSettledCrew", { pilotThreadId: pilotId, limit: SETTLED_CREW_LIMIT });
         setSettledCrew(res.crew);
       } catch (err) {
         toast.error(errorMessage(err, "Could not load settled crew threads."));
@@ -830,20 +870,18 @@ export function PilotCrewTab({ threadId }: ExperimentalThreadTabProps) {
       : null;
 
   const { needsYou, running, idle } = partitionCrew(pilot.crew);
-  const displayedIdle = showAllIdle ? idle : idle.slice(0, TOP_RECENT_CREW_LIMIT);
-  const hiddenIdleCount = Math.max(0, idle.length - displayedIdle.length);
+  const olderIdle = idle.slice(TOP_RECENT_CREW_LIMIT);
 
-  const handleSettleOne = async (crewId: string) => {
-    setSettlingId(crewId);
+  const settleOne = async (crewId: string): Promise<boolean> => {
     try {
       await rpc.call("settleCrew", { threadId: crewId });
       toast.success("Crew thread settled");
       refresh();
       if (settledOpen) void loadSettled(pilot.threadId);
+      return true;
     } catch (err) {
       toast.error(errorMessage(err, "Could not settle crew thread."));
-    } finally {
-      setSettlingId(null);
+      return false;
     }
   };
 
@@ -868,43 +906,94 @@ export function PilotCrewTab({ threadId }: ExperimentalThreadTabProps) {
     }
   };
 
-  const handleUnsettle = async (crewId: string) => {
-    setRestoringId(crewId);
+  const restoreOne = async (crewId: string): Promise<boolean> => {
     try {
       await rpc.call("unsettleCrew", { threadId: crewId });
       toast.success("Crew thread restored to active");
       refresh();
       void loadSettled(pilot.threadId);
+      return true;
     } catch (err) {
       toast.error(errorMessage(err, "Could not restore crew thread."));
-    } finally {
-      setRestoringId(null);
+      return false;
     }
   };
 
   const sections = [
-    {
-      key: "needs-you",
-      label: `Needs you (${needsYou.length})`,
-      rows: needsYou,
-      highlight: true,
-      canSettle: false,
-    },
-    {
-      key: "running",
-      label: `In progress (${running.length})`,
-      rows: running,
-      highlight: false,
-      canSettle: false,
-    },
+    { key: "needs-you", label: "Needs you", count: needsYou.length, rows: needsYou },
+    { key: "running", label: "In progress", count: running.length, rows: running },
     {
       key: "recent",
-      label: `Recent (${idle.length})`,
-      rows: displayedIdle,
-      highlight: false,
-      canSettle: true,
+      label: "Recent",
+      count: idle.length,
+      rows: idle.slice(0, TOP_RECENT_CREW_LIMIT),
     },
   ].filter((s) => s.rows.length > 0);
+
+  const renderCrewRow = (c: CrewThreadSummary) => {
+    const label = c.title || c.id;
+    const tabState = getCrewSideTabState(panelTabs, c.id);
+    const canSettle = !c.needsAttention && !isCrewRunning(c.status);
+    return (
+      <div
+        key={c.id}
+        onContextMenu={(e) => {
+          e.preventDefault();
+          setMenu({ x: e.clientX, y: e.clientY, threadId: c.id, title: label });
+        }}
+        className={`group/crew flex w-full items-center gap-1 pr-2 transition-[background-color,opacity] duration-150 hover:bg-accent/60 ${
+          tabState.open ? "bg-accent/40" : ""
+        } ${ROW_SETTLING}`}
+      >
+        <button
+          type="button"
+          onClick={() => openChildInSidePanel(c.id, label)}
+          title="Open beside this Pilot"
+          className={`flex min-w-0 flex-1 gap-2.5 rounded-md py-2.5 pl-3 text-left ${ROW_FOCUS}`}
+        >
+          <span className="flex h-4 shrink-0 items-center">
+            {c.needsAttention ? <AttentionDot /> : <StatusDot status={c.status} />}
+          </span>
+          <span className="min-w-0 flex-1">
+            <span className="flex items-center gap-2">
+              <span className="truncate text-xs font-medium leading-4 text-foreground">{label}</span>
+              {pilot.projectIds.length > 1 && <ProjectPill name={c.projectName} />}
+            </span>
+            <span
+              className={`mt-0.5 block truncate text-[11px] ${
+                c.needsAttention && c.attentionLabel
+                  ? "text-amber-700 dark:text-amber-300"
+                  : "tabular-nums text-muted-foreground"
+              }`}
+            >
+              {c.needsAttention && c.attentionLabel
+                ? c.attentionLabel
+                : `${statusLabel(c.status)} · ${c.providerId} · ${formatRelativeTime(c.updatedAt)}`}
+            </span>
+          </span>
+        </button>
+
+        {canSettle && (
+          <RowAction
+            icon="Archive"
+            label={`Settle ${label}`}
+            title="Settle (archive out of active lists)"
+            run={() => settleOne(c.id)}
+            className="scale-90 opacity-0 group-focus-within/crew:scale-100 group-focus-within/crew:opacity-100 group-hover/crew:scale-100 group-hover/crew:opacity-100 data-[row-action-busy]:scale-100 data-[row-action-busy]:opacity-100 [@media(hover:none)]:scale-100 [@media(hover:none)]:opacity-100"
+          />
+        )}
+        <button
+          type="button"
+          onClick={() => openChildInSidePanel(c.id, label)}
+          aria-label={tabState.open ? `Show ${label}, already open` : `Open ${label} beside Pilot`}
+          title={tabState.open ? "Already open in a side tab" : "Open beside this Pilot"}
+          className={`inline-flex h-6 min-w-6 shrink-0 items-center justify-center rounded-md px-1 text-[11px] text-muted-foreground transition-colors hover:bg-foreground/[0.07] hover:text-foreground group-hover/crew:text-foreground ${ROW_FOCUS}`}
+        >
+          {tabState.open ? "Open" : <Icon name="ArrowUpRight" className="size-3.5" aria-hidden />}
+        </button>
+      </div>
+    );
+  };
 
   return (
     <div className="space-y-4">
@@ -927,15 +1016,15 @@ export function PilotCrewTab({ threadId }: ExperimentalThreadTabProps) {
                 ? `${formatTokenCount(contextUsage.usedTokens)} / ${formatTokenCount(contextUsage.modelContextWindow)} tokens (${contextUsage.percent}%) · Start fresh session`
                 : "Start a fresh session with updated Pilot Docs"
             }
-            className="inline-flex items-center gap-1 rounded-md border border-border bg-card px-2 py-1 text-[11px] font-medium text-foreground hover:bg-accent"
+            className={CHIP_BUTTON}
           >
-            <Icon name="RefreshCw" className="size-3" aria-hidden />
+            <UiGlyph name="Refresh" className="size-3" />
             {contextUsage ? `${contextUsage.percent}%` : "Fresh"}
           </button>
           {docsHref && (
             <a
               href={docsHref}
-              className="inline-flex items-center gap-1 rounded-md border border-border bg-card px-2 py-1 text-[11px] font-medium text-foreground hover:bg-accent"
+              className={CHIP_BUTTON}
             >
               <Icon name="FileText" className="size-3" aria-hidden />
               Docs
@@ -944,7 +1033,7 @@ export function PilotCrewTab({ threadId }: ExperimentalThreadTabProps) {
           <button
             type="button"
             onClick={() => navigate.toPluginPanel("pilots", { subPath: pilot.threadId })}
-            className="rounded-md border border-border bg-card px-2 py-1 text-[11px] font-medium text-foreground hover:bg-accent"
+            className={CHIP_BUTTON}
           >
             Manage
           </button>
@@ -957,224 +1046,160 @@ export function PilotCrewTab({ threadId }: ExperimentalThreadTabProps) {
         </div>
       ) : (
         <div className="space-y-3">
-          {sections.map((section) => (
-            <div key={section.key} className="space-y-1.5">
-              <div className="flex items-center justify-between gap-2">
-                <span
-                  className={`text-xs font-medium ${
-                    section.highlight
-                      ? "text-amber-700 dark:text-amber-300"
-                      : "text-foreground"
-                  }`}
-                >
-                  {section.label}
-                </span>
-                {section.canSettle && idle.length > 0 ? (
+          {sections.map((section) => {
+            const highlight = section.key === "needs-you";
+            const isRecent = section.key === "recent";
+            const divide = highlight ? "divide-y divide-amber-500/20" : "divide-y divide-border";
+            return (
+              <section key={section.key} className="space-y-1.5">
+                <div className="flex h-6 items-center justify-between gap-2">
+                  <span
+                    className={`inline-flex items-center gap-1.5 text-xs font-medium ${
+                      highlight ? "text-amber-700 dark:text-amber-300" : "text-foreground"
+                    }`}
+                  >
+                    {section.label}
+                    <CountBadge>{section.count}</CountBadge>
+                  </span>
+                  {isRecent && (
+                    <SettleAllButton
+                      settling={settlingAll}
+                      onClick={() => void handleSettleAllFinished()}
+                    >
+                      Settle finished
+                    </SettleAllButton>
+                  )}
+                </div>
+                <div className={`${CARD} ${highlight ? "border-amber-500/40" : "border-border"}`}>
+                  <div className={divide}>{section.rows.map(renderCrewRow)}</div>
+                  {isRecent && (
+                    <Collapse open={showAllIdle && olderIdle.length > 0}>
+                      <div className={`border-t border-border ${divide}`}>
+                        {olderIdle.map(renderCrewRow)}
+                      </div>
+                    </Collapse>
+                  )}
+                </div>
+                {isRecent && olderIdle.length > 0 && (
                   <button
                     type="button"
-                    disabled={settlingAll}
-                    onClick={() => void handleSettleAllFinished()}
-                    className="rounded px-1.5 py-0.5 text-[11px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:opacity-50"
+                    onClick={() => setShowAllIdle((v) => !v)}
+                    aria-expanded={showAllIdle}
+                    className={`h-7 w-full rounded-md text-center text-[11px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground ${ROW_FOCUS}`}
                   >
-                    {settlingAll ? "Settling…" : "Settle finished"}
+                    {showAllIdle
+                      ? `Show top ${TOP_RECENT_CREW_LIMIT}`
+                      : `Show ${olderIdle.length} more`}
                   </button>
-                ) : (
-                  <span className="text-[11px] text-muted-foreground">Opens beside</span>
                 )}
-              </div>
-              <div
-                className={`divide-y rounded-lg border bg-card ${
-                  section.highlight
-                    ? "divide-amber-500/20 border-amber-500/40"
-                    : "divide-border border-border"
-                }`}
-              >
-                {section.rows.map((c) => {
+              </section>
+            );
+          })}
+        </div>
+      )}
+
+      <div className="space-y-1 border-t border-border pt-2">
+        <section>
+          <DisclosureHeader
+            leading={<Icon name="Archive" className="size-3.5" aria-hidden />}
+            label="Settled crew"
+            count={
+              settledCrew && settledCrew.length > 0
+                ? settledCrew.length >= SETTLED_CREW_LIMIT
+                  ? `${settledCrew.length}+`
+                  : settledCrew.length
+                : undefined
+            }
+            trailing={
+              settledOpen &&
+              settledLoading && (
+                <Icon
+                  name="Spinner"
+                  className="size-3 animate-spin motion-reduce:animate-none"
+                  aria-label="Loading settled crew"
+                />
+              )
+            }
+            open={settledOpen}
+            onToggle={() => setSettledOpen((v) => !v)}
+            className="h-8 text-xs"
+          />
+          <Collapse open={settledOpen && settledCrew !== null}>
+            {settledCrew?.length === 0 ? (
+              <p className="pb-1 pl-6 text-[11px] text-muted-foreground">
+                No settled crew threads yet.
+              </p>
+            ) : (
+              <div className={`${CARD} mb-1 divide-y divide-border border-border`}>
+                {settledCrew?.map((c) => {
                   const label = c.title || c.id;
-                  const tabState = getCrewSideTabState(panelTabs, c.id);
                   return (
                     <div
                       key={c.id}
-                      onContextMenu={(e) => {
-                        e.preventDefault();
-                        setMenu({ x: e.clientX, y: e.clientY, threadId: c.id, title: label });
-                      }}
-                      className={`group flex w-full items-center justify-between gap-2 px-3 py-2.5 transition-colors hover:bg-accent/60 ${
-                        tabState.open ? "bg-accent/35" : ""
-                      }`}
+                      className={`flex items-center gap-1 pr-2 text-xs transition-[background-color,opacity] duration-150 hover:bg-accent/60 ${ROW_SETTLING}`}
                     >
                       <button
                         type="button"
                         onClick={() => openChildInSidePanel(c.id, label)}
-                        className="min-w-0 flex-1 text-left"
+                        title="Open beside this Pilot"
+                        className={`min-w-0 flex-1 rounded-md py-2 pl-3 text-left ${ROW_FOCUS}`}
                       >
-                        <div className="flex items-center gap-2">
-                          {c.needsAttention ? (
-                            <span
-                              className="size-1.5 shrink-0 rounded-full bg-amber-500"
-                              aria-hidden="true"
-                            />
-                          ) : (
-                            <StatusDot status={c.status} />
-                          )}
-                          <span className="truncate text-xs font-medium text-foreground">
-                            {label}
-                          </span>
-                          {pilot.projectIds.length > 1 && <ProjectPill name={c.projectName} />}
-                        </div>
-                        {c.needsAttention && c.attentionLabel ? (
-                          <div className="mt-0.5 truncate pl-4 text-[11px] text-amber-700 dark:text-amber-300">
-                            {c.attentionLabel}
-                          </div>
-                        ) : (
-                          <div className="mt-0.5 pl-4 text-[11px] text-muted-foreground">
-                            {statusLabel(c.status)} · {c.providerId} ·{" "}
-                            {formatRelativeTime(c.updatedAt)}
-                          </div>
-                        )}
+                        <span className="block truncate text-foreground/85">{label}</span>
+                        <span className="block truncate text-[11px] tabular-nums text-muted-foreground">
+                          {c.providerId} · {formatRelativeTime(c.updatedAt)}
+                        </span>
                       </button>
-
-                      <div className="flex shrink-0 items-center gap-1">
-                        {section.canSettle && (
-                          <button
-                            type="button"
-                            disabled={settlingId === c.id}
-                            onClick={() => void handleSettleOne(c.id)}
-                            title="Settle (archive out of active lists)"
-                            className="rounded px-1.5 py-0.5 text-[11px] text-muted-foreground opacity-0 transition-opacity hover:bg-accent hover:text-foreground focus-visible:opacity-100 group-hover:opacity-100"
-                          >
-                            {settlingId === c.id ? "…" : "Settle"}
-                          </button>
-                        )}
-                        <button
-                          type="button"
-                          onClick={() => openChildInSidePanel(c.id, label)}
-                          className="text-[11px] text-muted-foreground hover:text-foreground"
-                        >
-                          {tabState.open ? "Open →" : "Live →"}
-                        </button>
-                      </div>
+                      <RowAction
+                        icon="ArchiveRestore"
+                        label={`Restore ${label}`}
+                        title="Restore to active crew"
+                        run={() => restoreOne(c.id)}
+                      />
                     </div>
                   );
                 })}
               </div>
+            )}
+          </Collapse>
+        </section>
 
-              {section.key === "recent" && hiddenIdleCount > 0 && (
-                <button
-                  type="button"
-                  onClick={() => setShowAllIdle(true)}
-                  className="w-full rounded-md py-1 text-center text-[11px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
-                >
-                  Show {hiddenIdleCount} more
-                </button>
-              )}
-              {section.key === "recent" && showAllIdle && idle.length > TOP_RECENT_CREW_LIMIT && (
-                <button
-                  type="button"
-                  onClick={() => setShowAllIdle(false)}
-                  className="w-full rounded-md py-1 text-center text-[11px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
-                >
-                  Show top {TOP_RECENT_CREW_LIMIT}
-                </button>
-              )}
-            </div>
-          ))}
-        </div>
-      )}
-
-      <div className="space-y-1.5 border-t border-border/70 pt-3">
-        <button
-          type="button"
-          onClick={() => setSettledOpen((v) => !v)}
-          className="flex w-full items-center justify-between text-left text-xs font-medium text-muted-foreground hover:text-foreground"
-        >
-          <span className="inline-flex items-center gap-1.5">
-            <Icon
-              name={settledOpen ? "ChevronDown" : "ChevronRight"}
-              className="size-3.5"
-              aria-hidden
+        {pilot.previousSessionIds.length > 0 && (
+          <section>
+            <DisclosureHeader
+              leading={<Icon name="Clock" className="size-3.5" aria-hidden />}
+              label="Previous sessions"
+              count={pilot.previousSessionIds.length}
+              open={lineageOpen}
+              onToggle={() => setLineageOpen((v) => !v)}
+              className="h-8 text-xs"
             />
-            Settled crew
-            {settledCrew ? ` (${settledCrew.length})` : ""}
-          </span>
-          {settledOpen && settledLoading && <span className="text-[11px]">Loading…</span>}
-        </button>
-
-        {settledOpen && settledCrew && settledCrew.length === 0 && !settledLoading && (
-          <p className="pl-5 text-[11px] text-muted-foreground">No settled crew threads yet.</p>
-        )}
-
-        {settledOpen && settledCrew && settledCrew.length > 0 && (
-          <div className="divide-y divide-border rounded-lg border border-border bg-card/60">
-            {settledCrew.map((c) => {
-              const label = c.title || c.id;
-              return (
-                <div
-                  key={c.id}
-                  className="group flex items-center justify-between gap-2 px-3 py-2 text-xs"
-                >
+            <Collapse open={lineageOpen}>
+              <div className={`${CARD} divide-y divide-border border-border`}>
+                {[...pilot.previousSessionIds].reverse().map((prevId, idx) => (
                   <button
+                    key={prevId}
                     type="button"
-                    onClick={() => openChildInSidePanel(c.id, label)}
-                    className="min-w-0 flex-1 text-left"
+                    onClick={() => navigate.toThread(prevId)}
+                    className={`group/session flex w-full items-center gap-2 px-3 py-2 text-left text-xs transition-colors hover:bg-accent/60 ${ROW_FOCUS}`}
                   >
-                    <div className="truncate text-foreground/85">{label}</div>
-                    <div className="text-[11px] text-muted-foreground">
-                      {c.providerId} · {formatRelativeTime(c.updatedAt)}
-                    </div>
+                    <span className="min-w-0 flex-1 truncate text-foreground">
+                      Session #{pilot.previousSessionIds.length - idx}
+                    </span>
+                    <span className="font-mono text-[11px] text-muted-foreground">
+                      {prevId.slice(0, 12)}
+                    </span>
+                    <Icon
+                      name="ArrowUpRight"
+                      className="size-3.5 shrink-0 text-muted-foreground transition-colors group-hover/session:text-foreground"
+                      aria-hidden
+                    />
                   </button>
-                  <button
-                    type="button"
-                    disabled={restoringId === c.id}
-                    onClick={() => void handleUnsettle(c.id)}
-                    className="shrink-0 rounded px-1.5 py-0.5 text-[11px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:opacity-50"
-                  >
-                    {restoringId === c.id ? "…" : "Restore"}
-                  </button>
-                </div>
-              );
-            })}
-          </div>
+                ))}
+              </div>
+            </Collapse>
+          </section>
         )}
       </div>
-
-      {pilot.previousSessionIds.length > 0 && (
-        <div className="space-y-1.5 border-t border-border/70 pt-3">
-          <button
-            type="button"
-            onClick={() => setLineageOpen((v) => !v)}
-            className="flex w-full items-center justify-between text-left text-xs font-medium text-muted-foreground hover:text-foreground"
-          >
-            <span className="inline-flex items-center gap-1.5">
-              <Icon
-                name={lineageOpen ? "ChevronDown" : "ChevronRight"}
-                className="size-3.5"
-                aria-hidden
-              />
-              Previous sessions ({pilot.previousSessionIds.length})
-            </span>
-          </button>
-          {lineageOpen && (
-            <div className="divide-y divide-border rounded-lg border border-border bg-card/60">
-              {[...pilot.previousSessionIds].reverse().map((prevId, idx) => (
-                <button
-                  key={prevId}
-                  type="button"
-                  onClick={() => navigate.toThread(prevId)}
-                  className="flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-xs hover:bg-accent/60"
-                >
-                  <span className="text-foreground">
-                    Session #{pilot.previousSessionIds.length - idx}
-                  </span>
-                  <span className="font-mono text-[11px] text-muted-foreground">
-                    {prevId.slice(0, 12)} →
-                  </span>
-                </button>
-              ))}
-            </div>
-          )}
-        </div>
-      )}
 
       {showRollover && (
         <RolloverSessionModal pilot={pilot} onClose={() => setShowRollover(false)} />

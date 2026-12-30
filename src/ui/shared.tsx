@@ -62,7 +62,8 @@ function statusDotClass(status: string): string {
     case "active":
     case "running":
     case "starting":
-      return "bg-primary";
+      // A soft halo marks live work without a looping animation.
+      return "bg-primary ring-2 ring-primary/15";
     case "error":
     case "failed":
       return "bg-destructive";
@@ -231,6 +232,12 @@ export function formatRelativeTime(ts: number): string {
   const diffHr = Math.floor(diffMin / 60);
   if (diffHr < 24) return `${diffHr}h ago`;
   return `${Math.floor(diffHr / 24)}d ago`;
+}
+
+/** `formatRelativeTime` for tight rows: "now", "3m", "2h", "5d". */
+export function formatCompactTime(ts: number): string {
+  const text = formatRelativeTime(ts);
+  return text === "just now" ? "now" : text.replace(" ago", "");
 }
 
 /**
